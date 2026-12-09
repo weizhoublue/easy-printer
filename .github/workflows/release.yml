@@ -66,7 +66,9 @@ jobs:
             CURRENT_PROJECT_VERSION="${GITHUB_RUN_NUMBER}" \
             ARCHS=arm64 \
             ONLY_ACTIVE_ARCH=NO \
-            CODE_SIGNING_ALLOWED=NO
+            CODE_SIGNING_ALLOWED=YES \
+            CODE_SIGN_STYLE=Manual \
+            CODE_SIGN_IDENTITY=-
 
       - name: Package DMG and checksum
         run: |
@@ -74,6 +76,11 @@ jobs:
 
           app_path="${RUNNER_TEMP}/EasyPrinterDerivedData/Build/Products/Release/EasyPrinter.app"
           test -d "${app_path}"
+
+          # A linker-only signature leaves resources unsealed and Gatekeeper may
+          # report the downloaded app as damaged. Seal the complete app bundle.
+          codesign --force --deep --sign - "${app_path}"
+          codesign --verify --deep --strict --verbose=2 "${app_path}"
 
           actual_version=$(/usr/libexec/PlistBuddy \
             -c 'Print :CFBundleShortVersionString' \
@@ -125,7 +132,7 @@ jobs:
           - [下载 ${RELEASE_DMG}](${download_base}/${RELEASE_DMG})
           - [下载 SHA-256 校验文件](${download_base}/${RELEASE_DMG}.sha256)
 
-          本安装包未签名、未经过 Apple 公证。
+          本安装包使用 ad-hoc 临时签名，未使用 Apple Developer ID 签名，也未经过 Apple 公证。首次打开如果提示无法验证开发者，请在“应用程序”中右键 EasyPrinter，选择“打开”。
           EOF
 
           release_options=(

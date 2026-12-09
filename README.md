@@ -69,7 +69,9 @@ git tag v0.2.0
 git push origin v0.2.0
 ```
 
-工作流依次运行单元测试、以 tag 中的版本号构建 arm64 Release 应用、生成 DMG 和 SHA-256 校验文件，最后创建同名 GitHub Release。Release 正文包含安装包及校验文件的直接下载链接；UI 测试不参与发布流水线。
+工作流依次运行单元测试、以 tag 中的版本号构建 arm64 Release 应用、进行完整的 ad-hoc 临时签名并校验、生成 DMG 和 SHA-256 校验文件，最后创建同名 GitHub Release。Release 正文包含安装包及校验文件的直接下载链接；UI 测试不参与发布流水线。
+
+发布包未使用 Apple Developer ID 签名，也未经过 Apple 公证。首次打开如果提示无法验证开发者，请在“应用程序”中右键 EasyPrinter，选择“打开”。
 
 ## 批次历史与临时文件
 
