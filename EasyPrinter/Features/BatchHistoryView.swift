@@ -1,0 +1,349 @@
+import SwiftUI
+
+struct BatchHistoryView: View {
+    @ObservedObject var model: BatchPrintViewModel
+    @Binding var isFileImporterPresented: Bool
+    @State private var batchPendingDeletion: PrintBatch?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            StepHeader(
+                title: "打印任务（近 \(BatchPrintViewModel.historyRetentionDays) 天）",
+                subtitle: "拖入 PDF 或文件夹直接开始新批次；每个批次独立追踪，队列状态不代表已实际出纸。"
+            )
+
+            PrinterOverviewSummary(model: model)
+
+            HStack(spacing: 10) {
+                Button("刷新队列状态") {
+                    Task { await model.refreshPrintJobs() }
+                }
+                .buttonStyle(.borderless)
+                .disabled(!model.hasJobsToRefresh)
+
+                if !model.documents.isEmpty {
+                    Button("继续当前批次（\(model.documents.count) 份）") {
+                        model.resumeDraft()
+                    }
+                    .buttonStyle(.borderless)
+
+                    Button("丢弃草稿", role: .destructive) {
+                        model.discardDraft()
+                    }
+                    .buttonStyle(.borderless)
+                    .help("从当前草稿移除已添加的 PDF；不会删除原始文件")
+                }
+
+                if let lastQueueRefresh = model.lastQueueRefresh {
+                    Text("更新于 \(lastQueueRefresh.formatted(date: .omitted, time: .standard))")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else if model.hasJobsToRefresh {
+                    Text("活动任务每 2 秒自动更新")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+            }
+
+            if let historyWarning = model.historyWarning {
+                Label(historyWarning, systemImage: "exclamationmark.triangle")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let queueErrorMessage = model.queueErrorMessage {
+                Text(queueErrorMessage)
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+            }
+
+            if model.batches.isEmpty {
+                ContentUnavailableView(
+                    "近 \(BatchPrintViewModel.historyRetentionDays) 天还没有打印批次",
+                    systemImage: "tray",
+                    description: Text("拖入 PDF 或文件夹，会递归扫描并进入页码设置。")
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 10) {
+                        ForEach(model.batches) { batch in
+                            BatchHistoryCard(
+                                batch: batch,
+                                model: model,
+                                onDelete: { batchPendingDeletion = batch }
+                            )
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+                .frame(maxHeight: .infinity)
+            }
+
+            PDFDropZone(
+                title: model.documents.isEmpty ? "拖入 PDF 或文件夹开始新批次" : "拖入 PDF 或文件夹继续当前批次",
+                minHeight: 180,
+                isBusy: model.isScanningDroppedItems,
+                isFileImporterPresented: $isFileImporterPresented,
+                onAddFiles: { model.addDroppedItems(urls: $0) }
+            )
+        }
+        .padding(20)
+        .alert(
+            "删除批次记录？",
+            isPresented: Binding(
+                get: { batchPendingDeletion != nil },
+                set: { if !$0 { batchPendingDeletion = nil } }
+            ),
+            actions: {
+                Button("取消", role: .cancel) { batchPendingDeletion = nil }
+                Button("删除记录", role: .destructive) {
+                    if let batchPendingDeletion {
+                        model.deleteBatch(id: batchPendingDeletion.id)
+                    }
+                    batchPendingDeletion = nil
+                }
+            },
+            message: {
+                Text("仅从 Easy Printer 停止追踪并删除这条历史记录，不会取消已提交的打印任务。")
+            }
+        )
+    }
+}
+
+private struct BatchHistoryCard: View {
+    let batch: PrintBatch
+    @ObservedObject var model: BatchPrintViewModel
+    let onDelete: () -> Void
+    @State private var expansionOverride: Bool?
+
+    private var isExpanded: Bool {
+        expansionOverride ?? defaultExpanded
+    }
+
+    private var defaultExpanded: Bool {
+        guard model.batches.first?.id == batch.id else { return false }
+        return !model.isBatchFinished(batch)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top, spacing: 12) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(batch.createdAt.formatted(date: .abbreviated, time: .standard))
+                        .font(.headline)
+                    Text(batch.printerName)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    HStack(spacing: 14) {
+                        BatchStat(title: "文件", value: batch.documents.count)
+                        BatchStat(title: "页数", value: batch.selectedPageCount)
+                        BatchStat(title: "份数", value: batch.settings.copies)
+                    }
+                    .padding(.top, 1)
+                    .help("页数为所有文件所选打印范围合计，不乘份数；份数为每份文件的打印份数")
+                }
+                Spacer()
+                Button(action: onDelete) {
+                    Image(systemName: "trash")
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .help("停止追踪并删除记录；不取消打印任务")
+                .accessibilityLabel("删除 \(batch.createdAt.formatted(date: .abbreviated, time: .shortened)) 的批次记录")
+                .disabled(model.isSubmitting(batch))
+            }
+
+            let summary = model.summary(for: batch)
+            let queueCompleted = batch.documents.filter { $0.queueState == .completed }.count
+            HStack(spacing: 10) {
+                Text("已提交 \(summary.submitted)")
+                    .foregroundStyle(.green)
+                Text("队列完成 \(queueCompleted)")
+                    .foregroundStyle(.blue)
+                if summary.failed > 0 {
+                    Text("失败 \(summary.failed)")
+                        .foregroundStyle(.red)
+                }
+                if summary.cancelled > 0 {
+                    Text("取消 \(summary.cancelled)")
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button(isExpanded ? "收起" : "展开") {
+                    withAnimation(.easeInOut(duration: 0.15)) {
+                        expansionOverride = !isExpanded
+                    }
+                }
+                .buttonStyle(.borderless)
+                .font(.caption)
+            }
+            .font(.caption)
+
+            if isExpanded {
+                Divider()
+                ForEach(batch.documents) { document in
+                    BatchHistoryDocumentRow(document: document)
+                }
+
+                HStack {
+                    if model.isSubmitting(batch) {
+                        Button("取消剩余项", role: .destructive) { model.cancelRemaining() }
+                    } else if batch.hasFailedDocuments {
+                        Button("仅重试失败项") { model.retryFailedDocuments(batchID: batch.id) }
+                            .disabled(model.isPrinting)
+                    }
+                    Spacer()
+                }
+            }
+        }
+        .padding(12)
+        .background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: 10))
+    }
+}
+
+private struct BatchHistoryDocumentRow: View {
+    let document: PrintableDocument
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "doc.text")
+                .foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(document.fileName)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Text("第 \(document.startPage)–\(document.endPage) 页，共 \(document.pageCount) 页")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                if case .failed(let message) = document.status {
+                    Text(message)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if let detail = document.queueState?.detail {
+                    Text(detail)
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            Spacer(minLength: 8)
+            if let jobID = document.jobID {
+                Text("#\(jobID)")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+            QueueStateLabel(document: document)
+        }
+        .padding(.vertical, 3)
+    }
+}
+
+private struct QueueStateLabel: View {
+    let document: PrintableDocument
+
+    var body: some View {
+        if let queueState = document.queueState {
+            VStack(alignment: .trailing, spacing: 2) {
+                Text("已提交")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                Text(queueState.displayName)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(color(for: queueState))
+            }
+        } else {
+            DocumentStatusLabel(status: document.status)
+        }
+    }
+
+    private func color(for state: PrintJobQueueState) -> Color {
+        switch state {
+        case .completed: return .blue
+        case .processing: return .green
+        case .cancelled, .aborted: return .red
+        case .held, .stopped, .unavailable: return .orange
+        case .locating, .pending: return .secondary
+        }
+    }
+}
+
+private struct BatchStat: View {
+    let title: String
+    let value: Int
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 3) {
+            Text(title)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+            Text("\(value)")
+                .font(.caption.weight(.semibold).monospacedDigit())
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(title) \(value)")
+    }
+}
+
+private struct PrinterOverviewSummary: View {
+    @ObservedObject var model: BatchPrintViewModel
+
+    private var summary: BatchPrintViewModel.PrinterSummary {
+        model.printerSummary
+    }
+
+    var body: some View {
+        HStack(spacing: 18) {
+            if summary.total == 0 {
+                Text("未发现打印机")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else {
+                PrinterMetric(title: "打印机", value: summary.total, color: .primary)
+                HStack(alignment: .firstTextBaseline, spacing: 3) {
+                    PrinterMetric(title: "可用", value: summary.available, color: .blue)
+                    Text("（健康 \(summary.healthy)）")
+                        .font(.caption)
+                        .foregroundStyle(.green)
+                }
+                .help("可用包含健康和有提醒但仍可提交的打印机")
+                PrinterMetric(title: "不可用", value: summary.unavailable, color: .red)
+                    .help("队列异常、驱动缺失或状态未知的打印机")
+            }
+
+            Spacer()
+
+            Button {
+                model.refreshPrinters()
+            } label: {
+                Image(systemName: "arrow.clockwise")
+            }
+            .buttonStyle(.borderless)
+            .help("刷新打印机状态")
+            .accessibilityLabel("刷新打印机状态")
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(.quaternary.opacity(0.25), in: RoundedRectangle(cornerRadius: 8))
+    }
+}
+
+private struct PrinterMetric: View {
+    let title: String
+    let value: Int
+    let color: Color
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 4) {
+            Text(title)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Text("\(value)")
+                .font(.headline.monospacedDigit())
+                .foregroundStyle(color)
+        }
+    }
+}

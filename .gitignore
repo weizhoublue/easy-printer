@@ -1,0 +1,14 @@
+.mcp.json
+opencode.json
+.codex/config.toml
+
+# Local agent skill/tooling artifacts
+.claude/skills/
+.codex/skills/
+.github/prompts/
+.opencode/skills/
+
+# Xcode user-specific state
+xcuserdata/
+*.xcuserstate
+.DS_Store
