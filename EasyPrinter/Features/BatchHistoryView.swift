@@ -8,14 +8,16 @@ struct BatchHistoryView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             StepHeader(
-                title: "打印任务（近 \(BatchPrintViewModel.historyRetentionDays) 天）",
-                subtitle: "拖入 PDF 或文件夹直接开始新批次；每个批次独立追踪，队列状态不代表已实际出纸。"
+                title: "打印任务中心",
+                subtitle: "拖入 PDF、图片、Word 或文件夹直接开始新批次；每个批次独立追踪，队列状态不代表已实际出纸。"
             )
+
+            RuntimeEnvironmentStatus(model: model)
 
             PrinterOverviewSummary(model: model)
 
             HStack(spacing: 10) {
-                Button("刷新队列状态") {
+                Button("刷新队列状态（7天）") {
                     Task { await model.refreshPrintJobs() }
                 }
                 .buttonStyle(.borderless)
@@ -31,7 +33,7 @@ struct BatchHistoryView: View {
                         model.discardDraft()
                     }
                     .buttonStyle(.borderless)
-                    .help("从当前草稿移除已添加的 PDF；不会删除原始文件")
+                    .help("从当前草稿移除已添加的文件；不会删除原始文件")
                 }
 
                 if let lastQueueRefresh = model.lastQueueRefresh {
@@ -62,7 +64,7 @@ struct BatchHistoryView: View {
                 ContentUnavailableView(
                     "近 \(BatchPrintViewModel.historyRetentionDays) 天还没有打印批次",
                     systemImage: "tray",
-                    description: Text("拖入 PDF 或文件夹，会递归扫描并进入页码设置。")
+                    description: Text("拖入 PDF、图片、Word 或文件夹，会递归扫描并进入页码设置。")
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
@@ -82,7 +84,7 @@ struct BatchHistoryView: View {
             }
 
             PDFDropZone(
-                title: model.documents.isEmpty ? "拖入 PDF 或文件夹开始新批次" : "拖入 PDF 或文件夹继续当前批次",
+                title: model.documents.isEmpty ? "拖入 PDF、图片、Word 或文件夹开始新批次" : "继续添加文件或文件夹",
                 minHeight: 180,
                 isBusy: model.isScanningDroppedItems,
                 isFileImporterPresented: $isFileImporterPresented,

@@ -196,7 +196,7 @@ final class BatchPrintViewModelTests: XCTestCase {
         await waitUntil { !model.isScanningDroppedItems }
 
         XCTAssertTrue(model.documents.isEmpty)
-        XCTAssertEqual(model.bannerMessage, "未在拖入的目录中找到支持的 PDF 文件。")
+        XCTAssertEqual(model.bannerMessage, "未在拖入的目录中找到支持的文件。")
         guard case .home = model.step else {
             return XCTFail("An empty scan should stay on the current home page")
         }
@@ -293,7 +293,10 @@ final class BatchPrintViewModelTests: XCTestCase {
 
         model.startPrinting()
         await waitUntil { !model.isPrinting }
-        await model.refreshPrintJobs()
+        await waitUntil {
+            let document = model.batches.first?.documents.first
+            return document?.jobID == 42 && document?.queueState == .completed
+        }
 
         let document = try XCTUnwrap(model.batches.first?.documents.first)
         XCTAssertEqual(document.jobID, 42)

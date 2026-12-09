@@ -9,7 +9,7 @@ struct BatchSettingsView: View {
         VStack(alignment: .leading, spacing: 16) {
             StepHeader(
                 title: "统一打印设置",
-                subtitle: "以下设置应用到全部 \(model.documents.count) 份 PDF，页码范围保持各自不变。"
+                subtitle: "以下设置应用到全部 \(model.documents.count) 份文件，页码范围保持各自不变。"
             )
 
             Form {

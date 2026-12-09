@@ -8,22 +8,23 @@ struct BatchFilesView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             StepHeader(
-                title: "添加 PDF 或文件夹",
-                subtitle: "每份文件单独设置页码，下一步统一设置打印机。"
+                title: "添加文件与文件夹",
+                subtitle: "支持 PDF、常见图片和 Word；每份文件单独设置页码，下一步统一设置打印机。"
             )
 
             PDFDropZone(
-                title: model.documents.isEmpty ? "拖入 PDF 或文件夹" : "继续拖入 PDF 或文件夹",
+                title: model.documents.isEmpty ? "拖入 PDF、图片、Word 或文件夹" : "继续添加文件或文件夹",
                 minHeight: 92,
                 isBusy: model.isScanningDroppedItems,
                 isFileImporterPresented: $isFileImporterPresented,
                 onAddFiles: { model.addDroppedItems(urls: $0) }
             )
 
-            HStack {
+            HStack(spacing: 10) {
                 Text("文件列表（\(model.documents.count)）")
                     .font(.headline)
                 Spacer()
+                WordSupportStatusButton(model: model)
                 if !model.documents.isEmpty {
                     Button("清空", role: .destructive) { model.clearDocuments() }
                         .buttonStyle(.borderless)
@@ -34,7 +35,7 @@ struct BatchFilesView: View {
                 ContentUnavailableView(
                     "尚未添加文件",
                     systemImage: "tray",
-                    description: Text("支持拖入文件夹递归扫描；无效或不可打印的文件会在导入时标出。")
+                    description: Text("支持文件夹递归扫描；PDF 直接读取，图片自动转 PDF，Word 需要本机安装 LibreOffice。")
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
@@ -61,7 +62,7 @@ struct BatchFilesView: View {
                 .keyboardShortcut(.cancelAction)
                 .help("返回首页；已添加的文件会保留为草稿")
 
-                Text("页码不能超过该 PDF 的总页数。")
+                Text("页码不能超过该文件的总页数。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
 
@@ -114,7 +115,7 @@ struct PDFDropZone: View {
             return true
         }
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("PDF 文件和文件夹拖放区域")
+        .accessibilityLabel("文件和文件夹拖放区域")
     }
 
     private func loadDroppedFiles(_ providers: [NSItemProvider]) {

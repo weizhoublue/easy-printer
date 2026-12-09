@@ -8,7 +8,7 @@ nonisolated struct DroppedDocumentScanResult: Equatable, Sendable {
 }
 
 nonisolated struct DroppedDocumentScanner: Sendable {
-    static let supportedExtensions: Set<String> = ["pdf"]
+    static var supportedExtensions: Set<String> { SupportedDocumentTypes.allExtensions }
 
     func scan(urls: [URL]) -> DroppedDocumentScanResult {
         let fileManager = FileManager.default
@@ -72,6 +72,11 @@ nonisolated struct DroppedDocumentScanner: Sendable {
                 ])
                 guard itemValues?.isSymbolicLink != true,
                       itemValues?.isRegularFile == true else { continue }
+
+                guard !item.lastPathComponent.hasPrefix("~$") else {
+                    skippedUnsupportedCount += 1
+                    continue
+                }
 
                 if Self.supportedExtensions.contains(item.pathExtension.lowercased()) {
                     discovered.append(item)

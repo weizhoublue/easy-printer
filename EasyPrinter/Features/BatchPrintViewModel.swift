@@ -43,9 +43,12 @@ final class BatchPrintViewModel: ObservableObject {
     @Published private(set) var lastPrinterCheck: Date?
     @Published private(set) var advancedOptions: [PrinterAdvancedOption] = []
     @Published private(set) var advancedOptionsError: String?
+    @Published private(set) var isWordConverterAvailable = WordDocumentConverter.isAvailable
+    @Published private(set) var isInstallingLibreOffice = false
+    @Published private(set) var libreOfficeInstallMessage: String?
     @Published var bannerMessage: String?
 
-    private let importer: PDFDocumentImporter
+    private let importer: DocumentImporter
     private let printSystem: PrintSystem
     private let preparer: PrintPreparing
     private let historyStore: BatchHistoryStore?
@@ -58,7 +61,7 @@ final class BatchPrintViewModel: ObservableObject {
     private var isRefreshingJobs = false
 
     init(
-        importer: PDFDocumentImporter = PDFDocumentImporter(),
+        importer: DocumentImporter = DocumentImporter(),
         printSystem: PrintSystem,
         preparer: PrintPreparing?,
         historyStore: BatchHistoryStore? = nil,
@@ -79,6 +82,7 @@ final class BatchPrintViewModel: ObservableObject {
                 self.preparer = UnavailablePrintPreparer(error: error)
             }
         }
+        importer.cleanupOldConversions()
         restoreHistory()
         refreshPrinters()
         updateMonitoring()
@@ -207,33 +211,96 @@ final class BatchPrintViewModel: ObservableObject {
         let importer = importer
 
         Task { [weak self] in
-            let outcome = await Task.detached(priority: .userInitiated) {
-                let scan = DroppedDocumentScanner().scan(urls: urls)
-                let documents = scan.files.map {
-                    Self.makeDocument(at: $0, importer: importer)
-                }
-                return (documents: documents, scan: scan)
+            let scan = await Task.detached(priority: .userInitiated) {
+                DroppedDocumentScanner().scan(urls: urls)
             }.value
 
             guard let self else { return }
-            self.isScanningDroppedItems = false
-            let addedCount = self.appendDocuments(outcome.documents)
+            let targets = self.importTargets(for: scan.files)
+            let documents = await Task.detached(priority: .userInitiated) {
+                targets.map { Self.makeDocument(at: $0, importer: importer) }
+            }.value
 
-            if outcome.documents.isEmpty {
-                var message = "未在拖入的目录中找到支持的 PDF 文件。"
-                if outcome.scan.skippedUnsupportedCount > 0 {
-                    message = "未找到支持的 PDF 文件，已跳过 \(outcome.scan.skippedUnsupportedCount) 个不支持的文件。"
+            self.isScanningDroppedItems = false
+            let addedCount = self.appendDocuments(documents)
+
+            if scan.files.isEmpty {
+                var message = "未在拖入的目录中找到支持的文件。"
+                if scan.skippedUnsupportedCount > 0 {
+                    message = "未找到支持的文件，已跳过 \(scan.skippedUnsupportedCount) 个不支持的文件。"
                 }
-                if !outcome.scan.errors.isEmpty {
+                if !scan.errors.isEmpty {
                     message += " 部分目录无法读取。"
                 }
                 self.bannerMessage = message
-            } else if addedCount == 0 {
+            } else if targets.isEmpty {
                 self.bannerMessage = "拖入的文件已经在当前批次中，没有新增文件。"
-            } else if !outcome.scan.errors.isEmpty {
-                self.bannerMessage = "已添加 \(addedCount) 份文件；有 \(outcome.scan.errors.count) 个目录或文件无法读取。"
+            } else if addedCount == 0 {
+                self.bannerMessage = "没有新增可打印文件。"
+            } else if !scan.errors.isEmpty {
+                self.bannerMessage = "已添加 \(addedCount) 份文件；有 \(scan.errors.count) 个目录或文件无法读取。"
             }
         }
+    }
+
+    private func importTargets(for urls: [URL]) -> [URL] {
+        let existingByPath = Dictionary(
+            documents.map { (Self.normalizedPath($0.url), $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        var targets: [URL] = []
+        var replacements: [PrintableDocument] = []
+
+        for url in urls {
+            let path = Self.normalizedPath(url)
+            guard let existing = existingByPath[path] else {
+                targets.append(url)
+                continue
+            }
+
+            let shouldReplace: Bool
+            switch SupportedDocumentTypes.kind(for: url) {
+            case .image, .word:
+                let currentModification = Self.sourceModificationDate(for: url)
+                shouldReplace = Self.isInvalid(existing)
+                    || existing.sourceModifiedAt == nil
+                    || (currentModification != nil && currentModification! > existing.sourceModifiedAt!)
+            case .pdf:
+                shouldReplace = Self.isInvalid(existing)
+            case nil:
+                shouldReplace = false
+            }
+
+            if shouldReplace {
+                replacements.append(existing)
+                targets.append(url)
+            }
+        }
+
+        if !replacements.isEmpty {
+            let ids = Set(replacements.map(\.id))
+            documents.removeAll { ids.contains($0.id) }
+            replacements.forEach { removeConvertedFile(for: $0) }
+        }
+        return targets
+    }
+
+    nonisolated private static func normalizedPath(_ url: URL) -> String {
+        url.standardizedFileURL.resolvingSymlinksInPath().path
+    }
+
+    nonisolated private static func sourceModificationDate(for url: URL) -> Date? {
+        (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+    }
+
+    private static func isInvalid(_ document: PrintableDocument) -> Bool {
+        if case .invalid = document.status { return true }
+        return false
+    }
+
+    private func removeConvertedFile(for document: PrintableDocument) {
+        guard let convertedPDFURL = document.convertedPDFURL else { return }
+        try? FileManager.default.removeItem(at: convertedPDFURL)
     }
 
     @discardableResult
@@ -257,16 +324,20 @@ final class BatchPrintViewModel: ObservableObject {
 
     nonisolated private static func makeDocument(
         at url: URL,
-        importer: PDFDocumentImporter
+        importer: DocumentImporter
     ) -> PrintableDocument {
         do {
             let imported = try importer.importDocument(at: url)
+            let originalPath = imported.originalURL.standardizedFileURL.path
+            let convertedPath = imported.pdfURL.standardizedFileURL.path
             return PrintableDocument(
-                url: imported.url,
+                url: imported.originalURL,
                 pageCount: imported.pageCount,
                 startPage: 1,
                 endPage: imported.pageCount,
-                status: .waiting
+                status: .waiting,
+                convertedPDFURL: originalPath == convertedPath ? nil : imported.pdfURL,
+                sourceModifiedAt: Self.sourceModificationDate(for: url)
             )
         } catch {
             return PrintableDocument(
@@ -280,10 +351,14 @@ final class BatchPrintViewModel: ObservableObject {
     }
 
     func removeDocument(id: UUID) {
+        if let document = documents.first(where: { $0.id == id }) {
+            removeConvertedFile(for: document)
+        }
         documents.removeAll { $0.id == id }
     }
 
     func clearDocuments() {
+        documents.forEach { removeConvertedFile(for: $0) }
         documents.removeAll()
         step = .files
         bannerMessage = nil
@@ -313,7 +388,7 @@ final class BatchPrintViewModel: ObservableObject {
             return
         }
         guard !documents.isEmpty else {
-            bannerMessage = "请先添加 PDF 文件。"
+            bannerMessage = "请先添加文件。"
             return
         }
 
@@ -333,10 +408,16 @@ final class BatchPrintViewModel: ObservableObject {
 
     private func pruneExpiredBatches() {
         let cutoff = Date().addingTimeInterval(-Self.historyRetentionInterval)
-        let previousCount = batches.count
-        batches.removeAll { $0.createdAt < cutoff && $0.id != activeBatchID }
+        let expiredBatches = batches.filter {
+            $0.createdAt < cutoff && $0.id != activeBatchID
+        }
+        guard !expiredBatches.isEmpty else { return }
 
-        guard batches.count != previousCount else { return }
+        expiredBatches.forEach { batch in
+            batch.documents.forEach { removeConvertedFile(for: $0) }
+        }
+        let expiredIDs = Set(expiredBatches.map(\.id))
+        batches.removeAll { expiredIDs.contains($0.id) }
         persistHistory()
         updateMonitoring()
     }
@@ -377,6 +458,38 @@ final class BatchPrintViewModel: ObservableObject {
 
     func resetAdvancedOptions() {
         settings.advancedOptions.removeAll()
+    }
+
+    func refreshWordConverterStatus() {
+        isWordConverterAvailable = WordDocumentConverter.isAvailable
+    }
+
+    func installLibreOffice() {
+        guard !isInstallingLibreOffice else { return }
+        guard LibreOfficeInstaller.hasHomebrew else {
+            libreOfficeInstallMessage = "未找到 Homebrew。请使用官方安装包安装 LibreOffice。"
+            return
+        }
+
+        isInstallingLibreOffice = true
+        libreOfficeInstallMessage = "正在执行 brew install --cask libreoffice…"
+        Task { [weak self] in
+            let result = await Task.detached(priority: .userInitiated) {
+                LibreOfficeInstaller().install()
+            }.value
+
+            guard let self else { return }
+            self.isInstallingLibreOffice = false
+            self.refreshWordConverterStatus()
+
+            if result.succeeded {
+                self.libreOfficeInstallMessage = self.isWordConverterAvailable
+                    ? "LibreOffice 已安装并检测到。"
+                    : "安装命令已完成，但尚未检测到 LibreOffice；请稍后重新检测。"
+            } else {
+                self.libreOfficeInstallMessage = result.message
+            }
+        }
     }
 
     private func loadAdvancedOptions() {
@@ -513,12 +626,16 @@ final class BatchPrintViewModel: ObservableObject {
     }
 
     func discardDraft() {
+        documents.forEach { removeConvertedFile(for: $0) }
         documents.removeAll()
         bannerMessage = nil
     }
 
     func deleteBatch(id: UUID) {
         guard activeBatchID != id else { return }
+        if let batch = batches.first(where: { $0.id == id }) {
+            batch.documents.forEach { removeConvertedFile(for: $0) }
+        }
         batches.removeAll { $0.id == id }
         persistHistory()
         updateMonitoring()

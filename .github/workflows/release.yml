@@ -1,0 +1,140 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  test-build-release:
+    name: Test, build and release
+    runs-on: macos-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Resolve version from tag
+        run: |
+          set -euo pipefail
+
+          if [[ ! "${GITHUB_REF_NAME}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
+            echo "Tag must look like v0.2.0 or v0.2.0-beta.1; got ${GITHUB_REF_NAME}" >&2
+            exit 1
+          fi
+
+          if [[ "$(uname -m)" != "arm64" ]]; then
+            echo "This release job must run on an Apple Silicon (arm64) runner." >&2
+            exit 1
+          fi
+
+          version="${GITHUB_REF_NAME#v}"
+          echo "RELEASE_VERSION=${version}" >> "${GITHUB_ENV}"
+          echo "RELEASE_DMG=EasyPrinter-${version}-arm64.dmg" >> "${GITHUB_ENV}"
+
+      - name: Run unit tests
+        run: |
+          set -euo pipefail
+
+          xcodebuild test \
+            -project EasyPrinter/EasyPrinter.xcodeproj \
+            -scheme EasyPrinter \
+            -configuration Debug \
+            -destination 'platform=macOS' \
+            -derivedDataPath "${RUNNER_TEMP}/EasyPrinterDerivedData" \
+            -only-testing:EasyPrinterTests \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Build release app
+        run: |
+          set -euo pipefail
+
+          xcodebuild build \
+            -project EasyPrinter/EasyPrinter.xcodeproj \
+            -scheme EasyPrinter \
+            -configuration Release \
+            -destination 'platform=macOS' \
+            -derivedDataPath "${RUNNER_TEMP}/EasyPrinterDerivedData" \
+            MARKETING_VERSION="${RELEASE_VERSION}" \
+            CURRENT_PROJECT_VERSION="${GITHUB_RUN_NUMBER}" \
+            ARCHS=arm64 \
+            ONLY_ACTIVE_ARCH=NO \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Package DMG and checksum
+        run: |
+          set -euo pipefail
+
+          app_path="${RUNNER_TEMP}/EasyPrinterDerivedData/Build/Products/Release/EasyPrinter.app"
+          test -d "${app_path}"
+
+          actual_version=$(/usr/libexec/PlistBuddy \
+            -c 'Print :CFBundleShortVersionString' \
+            "${app_path}/Contents/Info.plist")
+          if [[ "${actual_version}" != "${RELEASE_VERSION}" ]]; then
+            echo "App version ${actual_version} does not match tag version ${RELEASE_VERSION}." >&2
+            exit 1
+          fi
+
+          staging="${RUNNER_TEMP}/EasyPrinterDMG"
+          dist="${RUNNER_TEMP}/dist"
+          rm -rf "${staging}" "${dist}"
+          mkdir -p "${staging}" "${dist}"
+          cp -R "${app_path}" "${staging}/EasyPrinter.app"
+          ln -s /Applications "${staging}/Applications"
+
+          hdiutil create \
+            -volname "EasyPrinter ${RELEASE_VERSION}" \
+            -srcfolder "${staging}" \
+            -ov \
+            -fs HFS+ \
+            -format UDZO \
+            -imagekey zlib-level=9 \
+            "${dist}/${RELEASE_DMG}"
+          hdiutil verify "${dist}/${RELEASE_DMG}"
+
+          cd "${dist}"
+          shasum -a 256 "${RELEASE_DMG}" > "${RELEASE_DMG}.sha256"
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+
+          dist="${RUNNER_TEMP}/dist"
+          download_base="https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}"
+
+          cat > "${RUNNER_TEMP}/RELEASE_NOTES.md" <<EOF
+          ## EasyPrinter ${RELEASE_VERSION}
+
+          - 版本标签：\`${GITHUB_REF_NAME}\`
+          - 构建提交：\`${GITHUB_SHA}\`
+          - 系统要求：macOS 14.0 或更高版本（Apple Silicon / arm64）
+          - 发布前已通过单元测试，UI 测试不在发布流水线中执行。
+
+          ### 下载
+
+          - [下载 ${RELEASE_DMG}](${download_base}/${RELEASE_DMG})
+          - [下载 SHA-256 校验文件](${download_base}/${RELEASE_DMG}.sha256)
+
+          本安装包未签名、未经过 Apple 公证。
+          EOF
+
+          release_options=(
+            --verify-tag
+            --title "EasyPrinter ${GITHUB_REF_NAME}"
+            --notes-file "${RUNNER_TEMP}/RELEASE_NOTES.md"
+          )
+          if [[ "${GITHUB_REF_NAME}" == *-* ]]; then
+            release_options+=(--prerelease)
+          fi
+
+          gh release create "${GITHUB_REF_NAME}" \
+            "${dist}/${RELEASE_DMG}" \
+            "${dist}/${RELEASE_DMG}.sha256" \
+            "${release_options[@]}"

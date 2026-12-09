@@ -295,6 +295,8 @@ nonisolated struct PrintableDocument: Identifiable, Equatable, Sendable, Codable
     var jobID: Int?
     var queueState: PrintJobQueueState?
     var trackingStartedAt: Date?
+    var convertedPDFURL: URL?
+    var sourceModifiedAt: Date?
 
     init(
         id: UUID = UUID(),
@@ -306,7 +308,9 @@ nonisolated struct PrintableDocument: Identifiable, Equatable, Sendable, Codable
         trackingName: String? = nil,
         jobID: Int? = nil,
         queueState: PrintJobQueueState? = nil,
-        trackingStartedAt: Date? = nil
+        trackingStartedAt: Date? = nil,
+        convertedPDFURL: URL? = nil,
+        sourceModifiedAt: Date? = nil
     ) {
         self.id = id
         self.url = url
@@ -318,9 +322,12 @@ nonisolated struct PrintableDocument: Identifiable, Equatable, Sendable, Codable
         self.jobID = jobID
         self.queueState = queueState
         self.trackingStartedAt = trackingStartedAt
+        self.convertedPDFURL = convertedPDFURL
+        self.sourceModifiedAt = sourceModifiedAt
     }
 
     var fileName: String { url.lastPathComponent }
+    var printablePDFURL: URL { convertedPDFURL ?? url }
     var pageRange: String {
         startPage == endPage ? "\(startPage)" : "\(startPage)-\(endPage)"
     }

@@ -20,7 +20,7 @@ struct ContentView: View {
         .frame(minWidth: 640, idealWidth: 700, minHeight: 480, idealHeight: 540)
         .fileImporter(
             isPresented: $isFileImporterPresented,
-            allowedContentTypes: [.pdf, .folder],
+            allowedContentTypes: [.folder] + SupportedDocumentTypes.contentTypes,
             allowsMultipleSelection: true
         ) { result in
             if case .success(let urls) = result {
