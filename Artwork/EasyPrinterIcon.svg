@@ -1,0 +1,91 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="background" x1="110" y1="70" x2="900" y2="980" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#68D5FF"/>
+      <stop offset="0.45" stop-color="#248CF4"/>
+      <stop offset="1" stop-color="#5155D9"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0" cy="0" r="1" gradientTransform="translate(250 150) rotate(48) scale(720)">
+      <stop stop-color="#FFFFFF" stop-opacity="0.34"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="printerTop" x1="350" y1="610" x2="650" y2="770" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#344B70"/>
+      <stop offset="1" stop-color="#20314E"/>
+    </linearGradient>
+    <linearGradient id="printerFront" x1="512" y1="680" x2="512" y2="865" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#293D5E"/>
+      <stop offset="1" stop-color="#17253D"/>
+    </linearGradient>
+    <linearGradient id="paper" x1="0" y1="0" x2="145" y2="190" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#EDF5FF"/>
+    </linearGradient>
+    <filter id="iconShadow" x="-30%" y="-30%" width="160%" height="170%">
+      <feDropShadow dx="0" dy="24" stdDeviation="22" flood-color="#15265C" flood-opacity="0.28"/>
+    </filter>
+    <filter id="paperShadow" x="-50%" y="-40%" width="200%" height="200%">
+      <feDropShadow dx="0" dy="10" stdDeviation="9" flood-color="#133B78" flood-opacity="0.23"/>
+    </filter>
+    <filter id="printerShadow" x="-30%" y="-40%" width="160%" height="200%">
+      <feDropShadow dx="0" dy="20" stdDeviation="18" flood-color="#10182F" flood-opacity="0.35"/>
+    </filter>
+    <g id="sheet">
+      <path d="M10 0H108L150 42V178Q150 190 138 190H12Q0 190 0 178V12Q0 0 10 0Z" fill="url(#paper)"/>
+      <path d="M108 0V28Q108 42 122 42H150Z" fill="#CFE4FA"/>
+      <path d="M108 0V28Q108 42 122 42H150" fill="none" stroke="#B8D3EF" stroke-width="2"/>
+      <rect x="25" y="62" width="75" height="11" rx="5.5" fill="#9ACBF3"/>
+      <rect x="25" y="91" width="100" height="9" rx="4.5" fill="#D0E2F3"/>
+      <rect x="25" y="116" width="88" height="9" rx="4.5" fill="#D0E2F3"/>
+      <rect x="25" y="141" width="62" height="9" rx="4.5" fill="#D0E2F3"/>
+    </g>
+  </defs>
+
+  <g filter="url(#iconShadow)">
+    <rect x="36" y="36" width="952" height="952" rx="222" fill="url(#background)"/>
+    <rect x="36" y="36" width="952" height="952" rx="222" fill="url(#glow)"/>
+    <rect x="49" y="49" width="926" height="926" rx="210" fill="none" stroke="#FFFFFF" stroke-opacity="0.2" stroke-width="3"/>
+  </g>
+
+  <g fill="none" stroke="#E4F7FF" stroke-linecap="round" opacity="0.25">
+    <path d="M343 692C167 596 109 463 167 342" stroke-width="13"/>
+    <path d="M446 640C340 481 368 343 438 246" stroke-width="10"/>
+    <path d="M606 646C760 566 829 440 808 324" stroke-width="12"/>
+  </g>
+  <g fill="#EAF8FF" opacity="0.42">
+    <circle cx="174" cy="618" r="10"/>
+    <circle cx="802" cy="576" r="8"/>
+    <circle cx="312" cy="245" r="7"/>
+    <circle cx="734" cy="154" r="9"/>
+  </g>
+
+  <g filter="url(#paperShadow)">
+    <use xlink:href="#sheet" transform="translate(132 431) rotate(-32) scale(.66)"/>
+    <use xlink:href="#sheet" transform="translate(190 232) rotate(-23) scale(.77)"/>
+    <use xlink:href="#sheet" transform="translate(390 121) rotate(8) scale(.82)"/>
+    <use xlink:href="#sheet" transform="translate(627 168) rotate(25) scale(.75)"/>
+    <use xlink:href="#sheet" transform="translate(785 303) rotate(35) scale(.63)"/>
+    <use xlink:href="#sheet" transform="translate(659 423) rotate(22) scale(.84)"/>
+    <use xlink:href="#sheet" transform="translate(412 351) rotate(9) scale(.94)"/>
+    <use xlink:href="#sheet" transform="translate(244 427) rotate(-18) scale(.88)"/>
+    <use xlink:href="#sheet" transform="translate(493 530) rotate(4) scale(.91)"/>
+  </g>
+
+  <ellipse cx="516" cy="864" rx="267" ry="38" fill="#142A60" opacity="0.22"/>
+  <g filter="url(#printerShadow)">
+    <path d="M433 603H594L617 665H410Z" fill="#DCEBFA"/>
+    <rect x="271" y="620" width="482" height="132" rx="53" fill="url(#printerTop)"/>
+    <rect x="228" y="679" width="568" height="170" rx="62" fill="url(#printerFront)"/>
+    <path d="M252 710C336 683 686 683 772 710" fill="none" stroke="#607697" stroke-opacity="0.45" stroke-width="4"/>
+    <rect x="329" y="730" width="366" height="40" rx="20" fill="#0D1728"/>
+    <rect x="373" y="746" width="278" height="118" rx="10" fill="url(#paper)"/>
+    <path d="M604 746L651 793V746Z" fill="#CFE4FA"/>
+    <rect x="402" y="786" width="158" height="9" rx="4.5" fill="#B2D4F0"/>
+    <rect x="402" y="812" width="192" height="8" rx="4" fill="#D0E2F3"/>
+    <rect x="402" y="836" width="132" height="8" rx="4" fill="#D0E2F3"/>
+    <rect x="306" y="799" width="412" height="50" rx="25" fill="#1A2942"/>
+    <rect x="341" y="806" width="342" height="12" rx="6" fill="#344968"/>
+    <circle cx="713" cy="691" r="11" fill="#6CF1D0"/>
+    <circle cx="713" cy="691" r="18" fill="none" stroke="#6CF1D0" stroke-opacity="0.25" stroke-width="5"/>
+  </g>
+</svg>
