@@ -4,6 +4,7 @@ struct BatchHistoryView: View {
     @ObservedObject var model: BatchPrintViewModel
     @Binding var isFileImporterPresented: Bool
     @State private var batchPendingDeletion: PrintBatch?
+    @State private var isPrinterOverviewExpanded = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -14,7 +15,7 @@ struct BatchHistoryView: View {
 
             RuntimeEnvironmentStatus(model: model)
 
-            PrinterOverviewSummary(model: model)
+            PrinterOverviewSummary(model: model, isExpanded: $isPrinterOverviewExpanded)
 
             HStack(spacing: 10) {
                 Button("刷新队列状态（7天）") {
@@ -292,44 +293,138 @@ private struct BatchStat: View {
 
 private struct PrinterOverviewSummary: View {
     @ObservedObject var model: BatchPrintViewModel
+    @Binding var isExpanded: Bool
 
     private var summary: BatchPrintViewModel.PrinterSummary {
         model.printerSummary
     }
 
     var body: some View {
-        HStack(spacing: 18) {
-            if summary.total == 0 {
-                Text("未发现打印机")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            } else {
-                PrinterMetric(title: "打印机", value: summary.total, color: .primary)
-                HStack(alignment: .firstTextBaseline, spacing: 3) {
-                    PrinterMetric(title: "可用", value: summary.available, color: .blue)
-                    Text("（健康 \(summary.healthy)）")
-                        .font(.caption)
-                        .foregroundStyle(.green)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 10) {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.15)) {
+                        isExpanded.toggle()
+                    }
+                } label: {
+                    HStack(spacing: 18) {
+                        if summary.total == 0 {
+                            Text("未发现打印机")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        } else {
+                            PrinterMetric(title: "打印机", value: summary.total, color: .primary)
+                            if model.isCheckingPrinters {
+                                Text("正在检测…")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            } else {
+                                PrinterMetric(title: "可用", value: summary.available, color: .blue)
+                            }
+                        }
+
+                        Spacer()
+
+                        if summary.total > 0 {
+                            Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .contentShape(Rectangle())
                 }
-                .help("可用包含健康和有提醒但仍可提交的打印机")
-                PrinterMetric(title: "不可用", value: summary.unavailable, color: .red)
-                    .help("队列异常、驱动缺失或状态未知的打印机")
+                .buttonStyle(.plain)
+                .disabled(summary.total == 0)
+                .help(summary.total == 0 ? "" : "仅统计队列正常且网络连接检测成功的打印机")
+                .accessibilityLabel(isExpanded ? "收起打印机详情" : "展开打印机详情")
+                .accessibilityValue(summary.total == 0 ? "未发现打印机" : "打印机 \(summary.total)，可用 \(summary.available)")
+
+                Button {
+                    Task { await model.checkPrinters() }
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                }
+                .buttonStyle(.borderless)
+                .disabled(model.isCheckingPrinters)
+                .help("刷新并检测打印机连接")
+                .accessibilityLabel("刷新并检测打印机连接")
             }
 
-            Spacer()
-
-            Button {
-                model.refreshPrinters()
-            } label: {
-                Image(systemName: "arrow.clockwise")
+            if isExpanded {
+                Divider()
+                VStack(alignment: .leading, spacing: 10) {
+                    ForEach(model.printers) { printer in
+                        PrinterOverviewRow(printer: printer)
+                    }
+                }
+                .accessibilityIdentifier("PrinterOverviewDetails")
             }
-            .buttonStyle(.borderless)
-            .help("刷新打印机状态")
-            .accessibilityLabel("刷新打印机状态")
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
         .background(.quaternary.opacity(0.25), in: RoundedRectangle(cornerRadius: 8))
+    }
+}
+
+private struct PrinterOverviewRow: View {
+    let printer: SystemPrinter
+
+    private var isChecking: Bool {
+        if case .checking = printer.networkStatus { return true }
+        return false
+    }
+
+    private var statusText: String {
+        if isChecking { return "检测中" }
+        return printer.hasVerifiedAvailability ? "可用" : "不可用"
+    }
+
+    private var statusColor: Color {
+        if printer.hasVerifiedAvailability { return .green }
+        if isChecking { return .secondary }
+        switch printer.effectiveHealth {
+        case .unhealthy, .unavailable:
+            return .red
+        case .healthy, .warning, .unknown:
+            return .orange
+        }
+    }
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: printer.hasVerifiedAvailability ? "checkmark.circle.fill" : "printer")
+                .foregroundStyle(statusColor)
+                .frame(width: 16)
+
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    Text(printer.name)
+                        .font(.callout)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    if printer.isDefault {
+                        Text("默认")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(.quaternary.opacity(0.5), in: Capsule())
+                    }
+                }
+
+                Text(printer.effectiveDetails.isEmpty ? printer.state.displayName : printer.effectiveDetails.joined(separator: " · "))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            Spacer(minLength: 8)
+
+            Text(statusText)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(statusColor)
+        }
+        .accessibilityElement(children: .combine)
     }
 }
 

@@ -18,6 +18,9 @@ struct ContentView: View {
             }
         }
         .frame(minWidth: 640, idealWidth: 700, minHeight: 480, idealHeight: 540)
+        .task {
+            await model.checkPrinters()
+        }
         .fileImporter(
             isPresented: $isFileImporterPresented,
             allowedContentTypes: [.folder] + SupportedDocumentTypes.contentTypes,

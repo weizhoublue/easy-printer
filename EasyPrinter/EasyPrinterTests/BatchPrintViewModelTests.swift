@@ -499,22 +499,21 @@ final class BatchPrintViewModelTests: XCTestCase {
         XCTAssertFalse(model.hasJobsToRefresh)
     }
 
-    func testPrinterSummaryCountsTotalHealthyAvailableAndUnavailable() {
+    func testPrinterSummaryCountsOnlyReachablePrintersAsAvailable() {
         let printers = [
-            SystemPrinter(id: "healthy", name: "Healthy", isDefault: true, state: .idle, papers: [], health: .healthy),
-            SystemPrinter(id: "warning", name: "Warning", isDefault: false, state: .idle, papers: [], health: .warning),
-            SystemPrinter(id: "unhealthy", name: "Unhealthy", isDefault: false, state: .stopped, papers: [], health: .unhealthy),
-            SystemPrinter(id: "unavailable", name: "Unavailable", isDefault: false, state: .unavailable, papers: [], health: .unavailable)
+            SystemPrinter(id: "healthy", name: "Healthy", isDefault: true, state: .idle, papers: [], health: .healthy, networkStatus: .reachable(latencyMilliseconds: 10)),
+            SystemPrinter(id: "warning", name: "Warning", isDefault: false, state: .idle, papers: [], health: .warning, networkStatus: .reachable(latencyMilliseconds: 12)),
+            SystemPrinter(id: "failed", name: "Failed", isDefault: false, state: .idle, papers: [], health: .healthy, networkStatus: .failed("连接超时")),
+            SystemPrinter(id: "not-tested", name: "Not Tested", isDefault: false, state: .idle, papers: [], health: .healthy),
+            SystemPrinter(id: "unhealthy", name: "Unhealthy", isDefault: false, state: .stopped, papers: [], health: .unhealthy, networkStatus: .reachable(latencyMilliseconds: 10)),
+            SystemPrinter(id: "unavailable", name: "Unavailable", isDefault: false, state: .unavailable, papers: [], health: .unavailable, networkStatus: .reachable(latencyMilliseconds: 10))
         ]
         let model = BatchPrintViewModel(
             printSystem: PrintSystemStub(printers: printers),
             preparer: PrintPreparerStub()
         )
 
-        XCTAssertEqual(
-            model.printerSummary,
-            .init(total: 4, healthy: 1, available: 2, unavailable: 2)
-        )
+        XCTAssertEqual(model.printerSummary, .init(total: 6, available: 2))
     }
 
     func testSelectingPrinterReloadsAdvancedOptionsAndClearsOverrides() {
@@ -557,8 +556,10 @@ final class BatchPrintViewModelTests: XCTestCase {
             connectivityProbe: probe
         )
 
+        XCTAssertEqual(model.printerSummary.available, 0)
         await model.checkPrinters()
 
+        XCTAssertEqual(model.printerSummary.available, 1)
         XCTAssertEqual(model.printers.first?.networkStatus, .reachable(latencyMilliseconds: 18))
         XCTAssertEqual(probe.deviceURIs, ["lpd://test.local/"])
         XCTAssertNotNil(model.lastPrinterCheck)

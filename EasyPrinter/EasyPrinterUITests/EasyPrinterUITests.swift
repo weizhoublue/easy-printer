@@ -23,14 +23,25 @@ final class EasyPrinterUITests: XCTestCase {
     }
 
     @MainActor
-    func testExample() throws {
-        // UI tests must launch the application that they test.
+    func testPrinterDetailsAreCollapsedByDefaultAndCanBeExpanded() throws {
         let app = XCUIApplication()
         app.launch()
 
-        // Use XCTAssert and related functions to verify your tests produce the correct results.
-        // XCUIAutomation Documentation
-        // https://developer.apple.com/documentation/xcuiautomation
+        let expandButton = app.buttons["展开打印机详情"]
+        guard expandButton.waitForExistence(timeout: 5), expandButton.isHittable else {
+            throw XCTSkip("No installed printers are available for the expansion test")
+        }
+        let details = app.descendants(matching: .any)
+            .matching(identifier: "PrinterOverviewDetails")
+            .firstMatch
+
+        XCTAssertFalse(details.exists)
+        expandButton.click()
+        XCTAssertTrue(details.waitForExistence(timeout: 2))
+        XCTAssertTrue(app.buttons["收起打印机详情"].exists)
+
+        app.buttons["收起打印机详情"].click()
+        XCTAssertFalse(details.exists)
     }
 
     @MainActor

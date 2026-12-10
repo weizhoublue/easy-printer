@@ -130,6 +130,12 @@ nonisolated struct SystemPrinter: Identifiable, Hashable, Sendable {
         }
         return details
     }
+
+    var hasVerifiedAvailability: Bool {
+        guard effectiveHealth == .healthy || effectiveHealth == .warning else { return false }
+        if case .reachable = networkStatus { return true }
+        return false
+    }
 }
 
 enum PrintColorMode: String, CaseIterable, Identifiable, Sendable, Codable {

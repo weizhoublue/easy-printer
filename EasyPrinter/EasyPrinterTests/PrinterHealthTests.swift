@@ -116,4 +116,17 @@ final class PrinterHealthTests: XCTestCase {
         XCTAssertNil(NetworkProbeTarget(deviceURI: "usb://HP/Printer"))
         XCTAssertNil(NetworkProbeTarget(deviceURI: "socket://printer.local:70000"))
     }
+
+    func testBonjourProbeTargetParsesServiceNameTypeAndDomain() throws {
+        let target = try XCTUnwrap(BonjourProbeTarget(
+            deviceURI: "dnssd://HP%20Smart%20Tank%20580-590%20series%20%5BF3FF21%5D._ipps._tcp.local./?uuid=123"
+        ))
+
+        XCTAssertEqual(target.name, "HP Smart Tank 580-590 series [F3FF21]")
+        XCTAssertEqual(target.type, "_ipps._tcp")
+        XCTAssertEqual(target.domain, "local")
+        XCTAssertNil(BonjourProbeTarget(deviceURI: "lpd://printer.local/"))
+        XCTAssertNil(BonjourProbeTarget(deviceURI: "dnssd://Printer/"))
+        XCTAssertNil(BonjourProbeTarget(deviceURI: "dnssd://Printer._ipp._udp.local./"))
+    }
 }

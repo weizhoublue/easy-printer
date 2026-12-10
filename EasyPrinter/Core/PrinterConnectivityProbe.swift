@@ -35,24 +35,56 @@ nonisolated struct NetworkProbeTarget: Equatable, Sendable {
     }
 }
 
+nonisolated struct BonjourProbeTarget: Equatable, Sendable {
+    let name: String
+    let type: String
+    let domain: String
+
+    init?(deviceURI: String) {
+        guard let components = URLComponents(string: deviceURI),
+              components.scheme?.lowercased() == "dnssd",
+              let host = components.host,
+              let typeRange = host.range(of: "._") else { return nil }
+
+        let name = String(host[..<typeRange.lowerBound])
+        let labels = host[typeRange.lowerBound...]
+            .split(separator: ".", omittingEmptySubsequences: true)
+        guard !name.isEmpty,
+              labels.count >= 3,
+              labels[1].lowercased() == "_tcp" else { return nil }
+
+        self.name = name
+        self.type = "\(labels[0]).\(labels[1])"
+        self.domain = labels.dropFirst(2).joined(separator: ".")
+    }
+}
+
 nonisolated struct CUPSPrinterConnectivityProbe: PrinterConnectivityProbing {
     func probe(deviceURI: String) async -> PrinterNetworkStatus {
         guard !deviceURI.isEmpty else {
             return .unsupported("没有可探测的设备地址")
         }
-        guard let target = NetworkProbeTarget(deviceURI: deviceURI),
-              let port = NWEndpoint.Port(rawValue: target.port) else {
+
+        let connection: NWConnection
+        if let target = NetworkProbeTarget(deviceURI: deviceURI),
+           let port = NWEndpoint.Port(rawValue: target.port) {
+            connection = NWConnection(
+                host: NWEndpoint.Host(target.host),
+                port: port,
+                using: .tcp
+            )
+        } else if let target = BonjourProbeTarget(deviceURI: deviceURI) {
+            connection = NWConnection(
+                to: .service(name: target.name, type: target.type, domain: target.domain, interface: nil),
+                using: .tcp
+            )
+        } else {
             return .unsupported(unsupportedMessage(for: deviceURI))
         }
 
         let startedAt = Date()
         let queue = DispatchQueue(label: "local.easyprinter.printer-connectivity")
         return await withCheckedContinuation { continuation in
-            let connection = NWConnection(
-                host: NWEndpoint.Host(target.host),
-                port: port,
-                using: .tcp
-            )
             let session = ProbeSession(
                 connection: connection,
                 continuation: continuation,
@@ -80,7 +112,7 @@ nonisolated struct CUPSPrinterConnectivityProbe: PrinterConnectivityProbing {
         let scheme = URLComponents(string: deviceURI)?.scheme?.lowercased() ?? ""
         switch scheme {
         case "dnssd":
-            return "Bonjour 设备由系统直接发现，未做网络探测"
+            return "无法解析 Bonjour 设备地址，未做网络探测"
         case "usb", "ipp-usb":
             return "USB 设备由系统连接，未做网络探测"
         default:

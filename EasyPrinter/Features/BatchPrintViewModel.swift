@@ -24,9 +24,7 @@ final class BatchPrintViewModel: ObservableObject {
 
     struct PrinterSummary: Equatable {
         var total = 0
-        var healthy = 0
         var available = 0
-        var unavailable = 0
     }
 
     @Published private(set) var documents: [PrintableDocument] = []
@@ -132,14 +130,8 @@ final class BatchPrintViewModel: ObservableObject {
     var printerSummary: PrinterSummary {
         printers.reduce(into: PrinterSummary()) { result, printer in
             result.total += 1
-            switch printer.effectiveHealth {
-            case .healthy:
-                result.healthy += 1
+            if printer.hasVerifiedAvailability {
                 result.available += 1
-            case .warning:
-                result.available += 1
-            case .unhealthy, .unavailable, .unknown:
-                result.unavailable += 1
             }
         }
     }
