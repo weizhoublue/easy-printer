@@ -4,6 +4,7 @@ import UniformTypeIdentifiers
 struct BatchFilesView: View {
     @ObservedObject var model: BatchPrintViewModel
     @Binding var isFileImporterPresented: Bool
+    @State private var isDropTargeted = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -74,6 +75,10 @@ struct BatchFilesView: View {
             }
         }
         .padding(20)
+        .onDrop(of: [UTType.fileURL], isTargeted: $isDropTargeted) { providers in
+            loadDroppedFiles(providers) { model.addDroppedItems(urls: $0) }
+            return true
+        }
     }
 }
 
@@ -111,42 +116,45 @@ struct PDFDropZone: View {
                 )
         }
         .onDrop(of: [UTType.fileURL], isTargeted: $isDropTargeted) { providers in
-            loadDroppedFiles(providers)
+            loadDroppedFiles(providers, onAddFiles: onAddFiles)
             return true
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("文件和文件夹拖放区域")
     }
+}
 
-    private func loadDroppedFiles(_ providers: [NSItemProvider]) {
-        let relevantProviders = providers.filter {
-            $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier)
-        }
-        guard !relevantProviders.isEmpty else { return }
+func loadDroppedFiles(
+    _ providers: [NSItemProvider],
+    onAddFiles: @escaping ([URL]) -> Void
+) {
+    let relevantProviders = providers.filter {
+        $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier)
+    }
+    guard !relevantProviders.isEmpty else { return }
 
-        let collector = DroppedURLCollector()
-        let group = DispatchGroup()
+    let collector = DroppedURLCollector()
+    let group = DispatchGroup()
 
-        for (index, provider) in relevantProviders.enumerated() {
-            group.enter()
-            provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier) { item, _ in
-                defer { group.leave() }
-                let url: URL?
-                if let data = item as? Data {
-                    url = URL(dataRepresentation: data, relativeTo: nil)
-                } else {
-                    url = item as? URL
-                }
-                guard let url else { return }
-                collector.record(url, at: index)
+    for (index, provider) in relevantProviders.enumerated() {
+        group.enter()
+        provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier) { item, _ in
+            defer { group.leave() }
+            let url: URL?
+            if let data = item as? Data {
+                url = URL(dataRepresentation: data, relativeTo: nil)
+            } else {
+                url = item as? URL
             }
+            guard let url else { return }
+            collector.record(url, at: index)
         }
+    }
 
-        group.notify(queue: .main) {
-            let urls = collector.urls(count: relevantProviders.count)
-            guard !urls.isEmpty else { return }
-            onAddFiles(urls)
-        }
+    group.notify(queue: .main) {
+        let urls = collector.urls(count: relevantProviders.count)
+        guard !urls.isEmpty else { return }
+        onAddFiles(urls)
     }
 }
 

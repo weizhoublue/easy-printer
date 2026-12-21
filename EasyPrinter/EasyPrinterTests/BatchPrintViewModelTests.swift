@@ -147,6 +147,23 @@ final class BatchPrintViewModelTests: XCTestCase {
         }
     }
 
+    func testDroppingFilesWithoutAvailablePrinterShowsAlertAndStaysOnHome() async throws {
+        let model = BatchPrintViewModel(
+            printSystem: PrintSystemStub(printers: []),
+            preparer: PrintPreparerStub()
+        )
+
+        model.addDroppedItems(urls: [try makePDF(named: "no-printer.pdf")])
+        await waitUntil { !model.isScanningDroppedItems }
+
+        XCTAssertEqual(model.bannerMessage, "当前没有可用的打印机，请先添加或启用打印机。")
+        XCTAssertTrue(model.documents.isEmpty)
+        XCTAssertFalse(model.isScanningDroppedItems)
+        guard case .home = model.step else {
+            return XCTFail("Dropping files without an available printer should stay on the home page")
+        }
+    }
+
     func testAddingSameFileAcrossDropsDoesNotDuplicate() throws {
         let model = BatchPrintViewModel(printSystem: PrintSystemStub(), preparer: PrintPreparerStub())
         let pdf = try makePDF(named: "same-file.pdf")

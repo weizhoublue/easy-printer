@@ -340,7 +340,9 @@ final class DocumentImporterTests: XCTestCase {
 }
 
 nonisolated private final class DocumentTestPrintSystem: PrintSystem, @unchecked Sendable {
-    func listPrinters() throws -> [SystemPrinter] { [] }
+    func listPrinters() throws -> [SystemPrinter] {
+        [SystemPrinter(id: "test-printer", name: "Test Printer", isDefault: true, state: .idle, papers: [])]
+    }
 
     func advancedOptions(for printerID: String) throws -> [PrinterAdvancedOption] { [] }
 

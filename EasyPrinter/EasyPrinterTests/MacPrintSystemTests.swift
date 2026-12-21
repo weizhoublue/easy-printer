@@ -57,6 +57,10 @@ final class MacPrintSystemTests: XCTestCase {
         XCTAssertEqual(PMPrintSettingsGetValue(job.printSettings, "Resolution" as CFString, &resolution), noErr)
         XCTAssertEqual(resolution?.takeUnretainedValue() as? String, "1200dpi")
 
+        var colorModel: Unmanaged<CFTypeRef>?
+        XCTAssertEqual(PMPrintSettingsGetValue(job.printSettings, "ColorModel" as CFString, &colorModel), noErr)
+        XCTAssertEqual(colorModel?.takeUnretainedValue() as? String, "Gray")
+
         var copies = UInt32()
         XCTAssertEqual(PMGetCopies(job.printSettings, &copies), noErr)
         XCTAssertEqual(copies, 3)

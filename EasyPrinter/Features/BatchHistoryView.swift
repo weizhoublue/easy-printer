@@ -1,10 +1,12 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct BatchHistoryView: View {
     @ObservedObject var model: BatchPrintViewModel
     @Binding var isFileImporterPresented: Bool
     @State private var batchPendingDeletion: PrintBatch?
     @State private var isPrinterOverviewExpanded = false
+    @State private var isDropTargeted = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -93,6 +95,10 @@ struct BatchHistoryView: View {
             )
         }
         .padding(20)
+        .onDrop(of: [UTType.fileURL], isTargeted: $isDropTargeted) { providers in
+            loadDroppedFiles(providers) { model.addDroppedItems(urls: $0) }
+            return true
+        }
         .alert(
             "删除批次记录？",
             isPresented: Binding(

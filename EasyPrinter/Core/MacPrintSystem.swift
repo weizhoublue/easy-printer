@@ -193,6 +193,12 @@ nonisolated final class MacPrintSystem: PrintSystem {
                 "设置高级选项 \(key)"
             )
         }
+        if settings.colorMode == .blackAndWhite {
+            try check(
+                PMPrintSettingsSetValue(printSettings, "ColorModel" as CFString, "Gray" as CFString, false),
+                "设置黑白打印"
+            )
+        }
         try check(
             PMPrintSettingsSetValue(
                 printSettings,

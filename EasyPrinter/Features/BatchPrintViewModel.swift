@@ -193,6 +193,10 @@ final class BatchPrintViewModel: ObservableObject {
 
     func addDroppedItems(urls: [URL]) {
         guard !urls.isEmpty else { return }
+        guard printers.contains(where: { $0.state != .unavailable }) else {
+            bannerMessage = "当前没有可用的打印机，请先添加或启用打印机。"
+            return
+        }
         guard !isScanningDroppedItems else {
             bannerMessage = "正在扫描上一批文件，请稍候。"
             return
