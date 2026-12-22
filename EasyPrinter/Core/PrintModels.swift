@@ -201,12 +201,6 @@ nonisolated struct DocumentOutputOverrides: Equatable, Sendable, Codable {
         self.paperID = paperID
         self.orientation = orientation
     }
-
-    var overriddenCount: Int {
-        [colorMode != nil, copies != nil, duplexMode != nil, paperID != nil, orientation != nil]
-            .filter { $0 }
-            .count
-    }
 }
 
 nonisolated struct BatchPrintSettings: Equatable, Sendable, Codable {
@@ -367,6 +361,20 @@ nonisolated struct PrintableDocument: Identifiable, Equatable, Sendable, Codable
     var printablePDFURL: URL { convertedPDFURL ?? url }
     var pageRange: String {
         startPage == endPage ? "\(startPage)" : "\(startPage)-\(endPage)"
+    }
+
+    mutating func setCustomOutputEnabled(_ enabled: Bool, using defaults: BatchPrintSettings) {
+        guard enabled else {
+            outputOverrides = nil
+            return
+        }
+        outputOverrides = DocumentOutputOverrides(
+            colorMode: outputOverrides?.colorMode ?? defaults.colorMode,
+            copies: outputOverrides?.copies ?? defaults.copies,
+            duplexMode: outputOverrides?.duplexMode ?? defaults.duplexMode,
+            paperID: outputOverrides?.paperID ?? defaults.paperID,
+            orientation: outputOverrides?.orientation ?? defaults.orientation
+        )
     }
 
     func resolvedSettings(using defaults: BatchPrintSettings) -> BatchPrintSettings {

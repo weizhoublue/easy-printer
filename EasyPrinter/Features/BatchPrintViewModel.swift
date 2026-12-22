@@ -229,7 +229,7 @@ final class BatchPrintViewModel: ObservableObject {
                 }
                 self.bannerMessage = message
             } else if targets.isEmpty {
-                self.bannerMessage = "拖入的文件已经在当前批次中，没有新增文件。"
+                self.resumeDraft()
             } else if addedCount == 0 {
                 self.bannerMessage = "没有新增可打印文件。"
             } else if !scan.errors.isEmpty {
@@ -462,11 +462,8 @@ final class BatchPrintViewModel: ObservableObject {
 
     private func resetPaperSelections() {
         settings.paperID = ""
-        for index in documents.indices {
-            documents[index].outputOverrides?.paperID = nil
-            if documents[index].outputOverrides?.overriddenCount == 0 {
-                documents[index].outputOverrides = nil
-            }
+        for index in documents.indices where documents[index].outputOverrides != nil {
+            documents[index].outputOverrides?.paperID = ""
         }
     }
 

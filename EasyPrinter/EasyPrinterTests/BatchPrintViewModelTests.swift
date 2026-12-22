@@ -169,6 +169,24 @@ final class BatchPrintViewModelTests: XCTestCase {
         XCTAssertEqual(model.documents.first?.fileName, "same-file.pdf")
     }
 
+    func testDroppingExistingFileReturnsToDraftWithoutAlert() async throws {
+        let model = BatchPrintViewModel(printSystem: PrintSystemStub(), preparer: PrintPreparerStub())
+        let pdf = try makePDF(named: "existing-draft.pdf")
+        model.addDroppedItems(urls: [pdf])
+        await waitUntil { !model.isScanningDroppedItems }
+        let originalDocuments = model.documents
+        model.showHome()
+
+        model.addDroppedItems(urls: [pdf])
+        await waitUntil { !model.isScanningDroppedItems }
+
+        XCTAssertEqual(model.documents, originalDocuments)
+        XCTAssertNil(model.bannerMessage)
+        if case .files = model.step { } else {
+            XCTFail("Dropping an existing file should reopen its current draft")
+        }
+    }
+
     func testDroppingDirectoryImportsNestedPDFs() async throws {
         let folder = temporaryDirectory.appendingPathComponent("batch-folder", isDirectory: true)
         let nested = folder.appendingPathComponent("nested", isDirectory: true)
@@ -274,7 +292,7 @@ final class BatchPrintViewModelTests: XCTestCase {
         XCTAssertTrue(model.batches.isEmpty)
     }
 
-    func testDocumentOverridesResolvePerFieldAndLegacyDocumentsUseBatchDefaults() throws {
+    func testLegacyPartialOverridesKeepTheirResolutionAndDocumentsWithoutOverridesUseBatchDefaults() throws {
         let overridden = PrintableDocument(
             url: URL(fileURLWithPath: "/tmp/override.pdf"),
             pageCount: 1,
@@ -331,6 +349,45 @@ final class BatchPrintViewModelTests: XCTestCase {
         XCTAssertEqual(decodedLegacy.resolvedSettings(using: defaults), defaults)
     }
 
+    func testCustomOutputToggleCopiesAndFreezesAllBatchDefaultsUntilDisabled() {
+        var document = PrintableDocument(
+            url: URL(fileURLWithPath: "/tmp/custom.pdf"),
+            pageCount: 8,
+            startPage: 2,
+            endPage: 6,
+            status: .waiting
+        )
+        let initialDefaults = BatchPrintSettings(
+            colorMode: .blackAndWhite,
+            copies: 1,
+            duplexMode: .singleSided,
+            paperID: "iso-a4",
+            orientation: .automatic
+        )
+
+        document.setCustomOutputEnabled(true, using: initialDefaults)
+        let changedDefaults = BatchPrintSettings(
+            colorMode: .color,
+            copies: 4,
+            duplexMode: .doubleSidedLongEdge,
+            paperID: "iso-a3",
+            orientation: .landscape
+        )
+        XCTAssertEqual(document.resolvedSettings(using: changedDefaults).colorMode, .blackAndWhite)
+        XCTAssertEqual(document.resolvedSettings(using: changedDefaults).copies, 1)
+        XCTAssertEqual(document.resolvedSettings(using: changedDefaults).duplexMode, .singleSided)
+        XCTAssertEqual(document.resolvedSettings(using: changedDefaults).paperID, "iso-a4")
+        XCTAssertEqual(document.resolvedSettings(using: changedDefaults).orientation, .automatic)
+        XCTAssertEqual(document.startPage, 2)
+        XCTAssertEqual(document.endPage, 6)
+
+        document.setCustomOutputEnabled(false, using: initialDefaults)
+        XCTAssertNil(document.outputOverrides)
+        XCTAssertEqual(document.resolvedSettings(using: changedDefaults), changedDefaults)
+        XCTAssertEqual(document.startPage, 2)
+        XCTAssertEqual(document.endPage, 6)
+    }
+
     func testEachDocumentSubmitsItsOwnResolvedSettingsInListOrder() async throws {
         let printSystem = PrintSystemStub()
         let preparer = PrintPreparerStub()
@@ -353,12 +410,11 @@ final class BatchPrintViewModelTests: XCTestCase {
         model.binding(for: firstID)?.wrappedValue.outputOverrides = DocumentOutputOverrides(
             colorMode: .color,
             copies: 3,
+            duplexMode: .singleSided,
+            paperID: "iso-a3",
             orientation: .landscape
         )
-        model.binding(for: secondID)?.wrappedValue.outputOverrides = DocumentOutputOverrides(
-            duplexMode: .singleSided,
-            paperID: "iso-a3"
-        )
+        model.binding(for: secondID)?.wrappedValue.setCustomOutputEnabled(false, using: model.settings)
 
         model.startPrinting()
         await waitUntil { !model.isPrinting }
@@ -369,20 +425,20 @@ final class BatchPrintViewModelTests: XCTestCase {
         XCTAssertEqual(submittedSettings.count, 2)
         XCTAssertEqual(submittedSettings[0].colorMode, .color)
         XCTAssertEqual(submittedSettings[0].copies, 3)
-        XCTAssertEqual(submittedSettings[0].duplexMode, .doubleSidedLongEdge)
-        XCTAssertEqual(submittedSettings[0].paperID, "iso-a4")
+        XCTAssertEqual(submittedSettings[0].duplexMode, .singleSided)
+        XCTAssertEqual(submittedSettings[0].paperID, "iso-a3")
         XCTAssertEqual(submittedSettings[0].orientation, .landscape)
         XCTAssertEqual(submittedSettings[1].colorMode, .blackAndWhite)
         XCTAssertEqual(submittedSettings[1].copies, 2)
-        XCTAssertEqual(submittedSettings[1].duplexMode, .singleSided)
-        XCTAssertEqual(submittedSettings[1].paperID, "iso-a3")
+        XCTAssertEqual(submittedSettings[1].duplexMode, .doubleSidedLongEdge)
+        XCTAssertEqual(submittedSettings[1].paperID, "iso-a4")
         XCTAssertEqual(submittedSettings[1].orientation, .automatic)
         XCTAssertEqual(submittedSettings.map(\.printerID), ["test-printer", "test-printer"])
         XCTAssertEqual(submittedSettings.map(\.advancedOptions), [["InputSlot": "2Tray"], ["InputSlot": "2Tray"]])
         let batch = try XCTUnwrap(model.batches.first)
         XCTAssertEqual(batch.settings, model.settings)
         XCTAssertNotNil(batch.documents[0].outputOverrides)
-        XCTAssertNotNil(batch.documents[1].outputOverrides)
+        XCTAssertNil(batch.documents[1].outputOverrides)
     }
 
     func testSubmittedBatchesRemainIndependentlyOnHomeAndCanBeDeleted() async throws {
@@ -647,7 +703,7 @@ final class BatchPrintViewModelTests: XCTestCase {
         XCTAssertEqual(model.printerSummary, .init(total: 6, available: 2))
     }
 
-    func testSelectingPrinterClearsOnlyPaperOverridesFromDraftDocuments() throws {
+    func testSelectingPrinterResetsPaperWithoutDisablingCustomOutput() throws {
         let first = SystemPrinter(id: "first", name: "First", isDefault: true, state: .idle, papers: [], health: .healthy)
         let second = SystemPrinter(id: "second", name: "Second", isDefault: false, state: .idle, papers: [], health: .healthy)
         let model = BatchPrintViewModel(
@@ -659,7 +715,10 @@ final class BatchPrintViewModelTests: XCTestCase {
         let id = try XCTUnwrap(model.documents.first?.id)
         model.binding(for: id)?.wrappedValue.outputOverrides = DocumentOutputOverrides(
             colorMode: .color,
-            paperID: "first-letter"
+            copies: 3,
+            duplexMode: .doubleSidedLongEdge,
+            paperID: "first-letter",
+            orientation: .landscape
         )
 
         model.selectPrinter(id: "second")
@@ -667,7 +726,10 @@ final class BatchPrintViewModelTests: XCTestCase {
         let document = try XCTUnwrap(model.documents.first)
         XCTAssertEqual(model.settings.paperID, "")
         XCTAssertEqual(document.outputOverrides?.colorMode, .color)
-        XCTAssertNil(document.outputOverrides?.paperID)
+        XCTAssertEqual(document.outputOverrides?.copies, 3)
+        XCTAssertEqual(document.outputOverrides?.duplexMode, .doubleSidedLongEdge)
+        XCTAssertEqual(document.outputOverrides?.paperID, "")
+        XCTAssertEqual(document.outputOverrides?.orientation, .landscape)
     }
 
     func testSelectingPrinterReloadsAdvancedOptionsAndClearsOverrides() {

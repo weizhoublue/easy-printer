@@ -16,27 +16,25 @@ struct BatchHistoryView: View {
 
             PrinterOverviewSummary(model: model, isExpanded: $isPrinterOverviewExpanded)
 
-            HStack(spacing: 10) {
-                Button("刷新队列状态（7天）") {
-                    Task { await model.refreshPrintJobs() }
-                }
-                .buttonStyle(.borderless)
-                .disabled(!model.hasJobsToRefresh)
+            Text("历史打印任务")
+                .font(.title3.bold())
+                .foregroundStyle(.primary)
 
-                if !model.documents.isEmpty {
+            if !model.documents.isEmpty {
+                HStack(spacing: 10) {
                     Button("继续当前批次（\(model.documents.count) 份）") {
                         model.resumeDraft()
                     }
-                    .buttonStyle(.borderless)
+                    .buttonStyle(.borderedProminent)
 
                     Button("丢弃草稿", role: .destructive) {
                         model.discardDraft()
                     }
-                    .buttonStyle(.borderless)
+                    .buttonStyle(.bordered)
                     .help("从当前草稿移除已添加的文件；不会删除原始文件")
-                }
 
-                Spacer()
+                    Spacer()
+                }
             }
 
             if let historyWarning = model.historyWarning {
@@ -124,23 +122,44 @@ private struct BatchHistoryCard: View {
     }
 
     var body: some View {
+        let summary = model.summary(for: batch)
+        let queueCompleted = batch.documents.filter { $0.queueState == .completed }.count
+
         VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .top, spacing: 12) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(batch.createdAt.formatted(date: .abbreviated, time: .standard))
-                        .font(.headline)
-                    Text(batch.printerName)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    HStack(spacing: 14) {
-                        BatchStat(title: "文件", value: batch.documents.count)
-                        BatchStat(title: "页数", value: batch.selectedPageCount)
-                        BatchStat(title: "总份数", value: batch.totalCopies)
-                    }
-                    .padding(.top, 1)
-                    .help("页数为所有文件所选打印范围合计，不乘份数；总份数为各文件实际打印份数之和")
+            HStack(spacing: 12) {
+                Text(batch.createdAt.formatted(date: .abbreviated, time: .standard))
+                    .font(.headline)
+                    .lineLimit(1)
+                    .fixedSize()
+
+                Spacer(minLength: 8)
+
+                HStack(spacing: 12) {
+                    BatchStat(title: "文件", value: batch.documents.count)
+                    BatchStat(title: "页数", value: batch.selectedPageCount)
+                    BatchStat(title: "总份数", value: batch.totalCopies)
                 }
-                Spacer()
+                .fixedSize()
+                .help("页数为所有文件所选打印范围合计，不乘份数；总份数为各文件实际打印份数之和")
+
+                HStack(spacing: 10) {
+                    Text("已提交 \(summary.submitted)")
+                        .foregroundStyle(.green)
+                    Text("队列完成 \(queueCompleted)")
+                        .foregroundStyle(.blue)
+                }
+                .font(.caption)
+                .fixedSize()
+
+                Button(isExpanded ? "收起" : "展开") {
+                    withAnimation(.easeInOut(duration: 0.15)) {
+                        expansionOverride = !isExpanded
+                    }
+                }
+                .buttonStyle(.borderless)
+                .font(.caption)
+                .fixedSize()
+
                 Button(action: onDelete) {
                     Image(systemName: "trash")
                         .foregroundStyle(.secondary)
@@ -151,34 +170,23 @@ private struct BatchHistoryCard: View {
                 .disabled(model.isSubmitting(batch))
             }
 
-            let summary = model.summary(for: batch)
-            let queueCompleted = batch.documents.filter { $0.queueState == .completed }.count
-            HStack(spacing: 10) {
-                Text("已提交 \(summary.submitted)")
-                    .foregroundStyle(.green)
-                Text("队列完成 \(queueCompleted)")
-                    .foregroundStyle(.blue)
-                if summary.failed > 0 {
-                    Text("失败 \(summary.failed)")
-                        .foregroundStyle(.red)
-                }
-                if summary.cancelled > 0 {
-                    Text("取消 \(summary.cancelled)")
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-                Button(isExpanded ? "收起" : "展开") {
-                    withAnimation(.easeInOut(duration: 0.15)) {
-                        expansionOverride = !isExpanded
-                    }
-                }
-                .buttonStyle(.borderless)
-                .font(.caption)
-            }
-            .font(.caption)
-
             if isExpanded {
                 Divider()
+                HStack(spacing: 10) {
+                    Label(batch.printerName, systemImage: "printer")
+                        .font(.callout)
+                    Spacer()
+                    if summary.failed > 0 {
+                        Text("失败 \(summary.failed)")
+                            .foregroundStyle(.red)
+                    }
+                    if summary.cancelled > 0 {
+                        Text("取消 \(summary.cancelled)")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .font(.caption)
+
                 ForEach(batch.documents) { document in
                     BatchHistoryDocumentRow(document: document, batchDefaults: batch.settings)
                 }
@@ -444,4 +452,29 @@ private struct PrinterMetric: View {
                 .foregroundStyle(color)
         }
     }
+}
+
+#Preview("Compact History Batch") {
+    let documents = (1...3).map { index in
+        PrintableDocument(
+            url: URL(fileURLWithPath: "/tmp/document-\(index).pdf"),
+            pageCount: 4,
+            startPage: 1,
+            endPage: 4,
+            status: .submitted,
+            queueState: index < 3 ? .completed : .processing
+        )
+    }
+    let batch = PrintBatch(
+        printerName: "办公室打印机",
+        settings: BatchPrintSettings(),
+        documents: documents
+    )
+    BatchHistoryCard(
+        batch: batch,
+        model: BatchPrintViewModel(printSystem: MacPrintSystem(), preparer: nil),
+        onDelete: { }
+    )
+    .padding(20)
+    .frame(width: 760)
 }

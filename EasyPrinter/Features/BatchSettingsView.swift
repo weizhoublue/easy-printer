@@ -9,49 +9,38 @@ struct BatchPrintConfigurationView: View {
             Label("统一打印配置", systemImage: "slider.horizontal.3")
                 .font(.title3.bold())
 
-            GroupBox("打印机") {
-                VStack(alignment: .leading, spacing: 10) {
-                    if model.printers.isEmpty {
-                        Text("未发现打印机")
-                            .foregroundStyle(.secondary)
-                    } else {
-                        ForEach(model.printers) { printer in
-                            PrinterSelectionRow(
-                                printer: printer,
-                                isSelected: model.settings.printerID == printer.id
-                            ) {
-                                model.selectPrinter(id: printer.id)
-                            }
-                        }
-                    }
-
-                    HStack(spacing: 8) {
-                        Button(model.isCheckingPrinters ? "正在检测…" : "检测连接") {
-                            Task { await model.checkPrinters() }
-                        }
-                        .buttonStyle(.borderless)
-                        .disabled(model.isCheckingPrinters || model.printers.isEmpty)
-
-                        if model.isCheckingPrinters {
-                            ProgressView()
-                                .controlSize(.small)
-                        }
-                        Spacer()
-                        Button("刷新列表") { model.refreshPrinters() }
-                            .buttonStyle(.borderless)
-                    }
+            HStack(spacing: 8) {
+                Button(model.isCheckingPrinters ? "正在检测打印机…" : "检测打印机") {
+                    Task { await model.checkPrinters() }
                 }
-                .padding(.vertical, 4)
-            }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .disabled(model.isCheckingPrinters || model.printers.isEmpty)
 
-            GroupBox("批次默认设置") {
+                if model.isCheckingPrinters {
+                    ProgressView()
+                        .controlSize(.small)
+                }
+
+                Button("刷新打印机列表") { model.refreshPrinters() }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            GroupBox {
                 PrintOutputFields(
                     colorMode: $model.settings.colorMode,
                     copies: $model.settings.copies,
                     duplexMode: $model.settings.duplexMode,
                     paperID: $model.settings.paperID,
                     orientation: $model.settings.orientation,
-                    papers: model.selectedPrinter?.papers ?? []
+                    papers: model.selectedPrinter?.papers ?? [],
+                    printerID: Binding(
+                        get: { model.settings.printerID },
+                        set: { model.selectPrinter(id: $0) }
+                    ),
+                    printers: model.printers
                 )
                 .padding(.vertical, 4)
             }
@@ -69,13 +58,10 @@ struct BatchPrintConfigurationView: View {
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         } else {
-                            ForEach(model.advancedOptions) { option in
-                                Picker(option.displayTitle, selection: advancedBinding(for: option)) {
-                                    ForEach(option.choices) { choice in
-                                        Text(choice.title).tag(choice.value)
-                                    }
-                                }
-                            }
+                            AdvancedOptionsGrid(
+                                options: model.advancedOptions,
+                                selection: advancedBinding
+                            )
 
                             Button("恢复驱动默认值") {
                                 model.resetAdvancedOptions()
@@ -93,6 +79,7 @@ struct BatchPrintConfigurationView: View {
                 }
                 .padding(.vertical, 4)
             }
+
         }
         .padding(14)
         .background(Color.accentColor.opacity(0.045), in: RoundedRectangle(cornerRadius: 12))
@@ -111,6 +98,31 @@ struct BatchPrintConfigurationView: View {
     }
 }
 
+private struct AdvancedOptionsGrid: View {
+    let options: [PrinterAdvancedOption]
+    let selection: (PrinterAdvancedOption) -> Binding<String>
+
+    var body: some View {
+        LazyVGrid(
+            columns: [
+                GridItem(.flexible(), spacing: 12, alignment: .leading),
+                GridItem(.flexible(), alignment: .leading)
+            ],
+            alignment: .leading,
+            spacing: 10
+        ) {
+            ForEach(options) { option in
+                Picker(option.displayTitle, selection: selection(option)) {
+                    ForEach(option.choices) { choice in
+                        Text(choice.title).tag(choice.value)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+    }
+}
+
 struct PrintOutputFields: View {
     @Binding var colorMode: PrintColorMode
     @Binding var copies: Int
@@ -119,15 +131,25 @@ struct PrintOutputFields: View {
     @Binding var orientation: PrintOrientation
     let papers: [PaperSize]
     var accessibilityPrefix = ""
+    var printerID: Binding<String>?
+    var printers: [SystemPrinter] = []
 
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
+            if let printerID {
+                outputField("打印机") {
+                    PrinterPicker(printerID: printerID, printers: printers)
+                        .accessibilityLabel(accessibilityLabel("打印机"))
+                }
+            }
+
             outputField("色彩") {
                 Picker("色彩", selection: $colorMode) {
                     ForEach(PrintColorMode.allCases) { mode in
                         Text(mode.displayName).tag(mode)
                     }
                 }
+                .labelsHidden()
                 .accessibilityLabel(accessibilityLabel("色彩"))
             }
 
@@ -137,6 +159,7 @@ struct PrintOutputFields: View {
                         Text("\(count) 份").tag(count)
                     }
                 }
+                .labelsHidden()
                 .accessibilityLabel(accessibilityLabel("份数"))
             }
 
@@ -146,6 +169,7 @@ struct PrintOutputFields: View {
                         Text(mode.displayName).tag(mode)
                     }
                 }
+                .labelsHidden()
                 .accessibilityLabel(accessibilityLabel("单双面"))
             }
 
@@ -156,6 +180,7 @@ struct PrintOutputFields: View {
                         Text(paper.name).tag(paper.id)
                     }
                 }
+                .labelsHidden()
                 .accessibilityLabel(accessibilityLabel("纸张"))
             }
 
@@ -165,6 +190,7 @@ struct PrintOutputFields: View {
                         Text(orientation.displayName).tag(orientation)
                     }
                 }
+                .labelsHidden()
                 .accessibilityLabel(accessibilityLabel("方向"))
             }
         }
@@ -179,7 +205,6 @@ struct PrintOutputFields: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
             content()
-                .labelsHidden()
                 .pickerStyle(.menu)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -210,72 +235,76 @@ struct PrintOutputFields: View {
     .frame(width: 640)
 }
 
-private struct PrinterSelectionRow: View {
-    let printer: SystemPrinter
-    let isSelected: Bool
-    let action: () -> Void
+private struct PrinterPicker: View {
+    @Binding var printerID: String
+    let printers: [SystemPrinter]
 
     var body: some View {
-        Button(action: action) {
-            HStack(alignment: .top, spacing: 10) {
-                Image(systemName: isSelected ? "largecircle.fill.circle" : "circle")
-                    .font(.system(size: 15))
-                    .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
-                    .padding(.top, 1)
-
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 6) {
-                        Text(printer.name)
-                            .font(.body.weight(isSelected ? .semibold : .regular))
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-
-                        if printer.isDefault {
-                            Text("默认")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                                .padding(.horizontal, 5)
-                                .padding(.vertical, 1)
-                                .background(.quaternary.opacity(0.5), in: Capsule())
-                        }
-
-                        Spacer(minLength: 4)
-                        Text(isSelectionDisabled ? "不可用" : "可用")
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(isSelectionDisabled ? Color.secondary : Color.green)
-                    }
-
-                    if !healthIssues.isEmpty {
-                        Text(healthIssues.joined(separator: " · "))
-                            .font(.caption)
-                            .foregroundStyle(isSelectionDisabled ? Color.secondary : Color.orange)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
+        Menu {
+            ForEach(printers) { printer in
+                Button {
+                    printerID = printer.id
+                } label: {
+                    PrinterPickerOption(printer: printer)
                 }
+                .disabled(printer.isSelectionDisabled)
             }
-            .contentShape(Rectangle())
-            .padding(.vertical, 3)
+        } label: {
+            Text(selectedName)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .buttonStyle(.plain)
-        .disabled(isSelectionDisabled)
-        .grayscale(isSelectionDisabled ? 1 : 0)
-        .opacity(isSelectionDisabled ? 0.5 : 1)
-        .help(healthIssues.joined(separator: "\n"))
+        .disabled(printers.isEmpty)
     }
 
-    private var isSelectionDisabled: Bool {
-        printer.effectiveHealth == .unhealthy || printer.effectiveHealth == .unavailable
+    private var selectedName: String {
+        if let selected = printers.first(where: { $0.id == printerID }) {
+            return selected.name
+        }
+        return printers.isEmpty ? "未发现打印机" : "选择打印机"
+    }
+}
+
+private struct PrinterPickerOption: View {
+    let printer: SystemPrinter
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(optionTitle)
+                .fixedSize(horizontal: false, vertical: true)
+
+            if !printer.healthIssues.isEmpty {
+                Text(printer.healthIssues.joined(separator: " · "))
+                    .font(.caption)
+                    .foregroundStyle(printer.isSelectionDisabled ? Color.secondary : Color.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .help(printer.healthIssues.joined(separator: "\n"))
     }
 
-    private var healthIssues: [String] {
-        guard printer.health != .healthy else { return [] }
-        return printer.healthDetails.filter {
+    private var optionTitle: String {
+        let defaultSuffix = printer.isDefault ? "（默认）" : ""
+        let availability = printer.isSelectionDisabled ? "不可用" : "可用"
+        return "\(printer.name)\(defaultSuffix) · \(availability)"
+    }
+}
+
+private extension SystemPrinter {
+    var isSelectionDisabled: Bool {
+        effectiveHealth == .unhealthy || effectiveHealth == .unavailable
+    }
+
+    var healthIssues: [String] {
+        guard health != .healthy else { return [] }
+        return healthDetails.filter {
             $0 != "队列空闲" && $0 != "队列正在处理任务"
         }
     }
 }
 
-#Preview("Printer Selection") {
+#Preview("Printer And Output Fields") {
     let printers = [
         SystemPrinter(
             id: "healthy", name: "办公室打印机", isDefault: true, state: .idle,
@@ -294,13 +323,51 @@ private struct PrinterSelectionRow: View {
             papers: [], health: .unavailable, healthDetails: ["系统打印驱动配置缺失"]
         )
     ]
-    GroupBox("打印机") {
+    VStack(alignment: .leading, spacing: 16) {
+        GroupBox {
+            PrintOutputFields(
+                colorMode: .constant(.blackAndWhite),
+                copies: .constant(2),
+                duplexMode: .constant(.doubleSidedLongEdge),
+                paperID: .constant("iso_a4_210x297mm"),
+                orientation: .constant(.automatic),
+                papers: [
+                    PaperSize(id: "iso_a4_210x297mm", name: "A4", width: 595, height: 842)
+                ],
+                printerID: .constant("healthy"),
+                printers: printers
+            )
+            .padding(.vertical, 4)
+        }
+
         VStack(alignment: .leading, spacing: 10) {
             ForEach(printers) { printer in
-                PrinterSelectionRow(printer: printer, isSelected: printer.id == "healthy") { }
+                PrinterPickerOption(printer: printer)
+                    .opacity(printer.isSelectionDisabled ? 0.5 : 1)
             }
         }
-        .padding(.vertical, 4)
+    }
+    .padding(20)
+    .frame(width: 640)
+}
+
+#Preview("Two Column Advanced Options") {
+    let options = ["Input Slot", "Resolution", "Media Type", "Output Tray", "Staple"]
+        .enumerated()
+        .map { index, title in
+            PrinterAdvancedOption(
+                keyword: "Option\(index)",
+                title: title,
+                group: "General",
+                choices: [
+                    PrinterAdvancedChoice(value: "1", title: "选项一"),
+                    PrinterAdvancedChoice(value: "2", title: "选项二")
+                ],
+                defaultValue: "1"
+            )
+        }
+    AdvancedOptionsGrid(options: options) { option in
+        .constant(option.defaultValue ?? "")
     }
     .padding(20)
     .frame(width: 640)

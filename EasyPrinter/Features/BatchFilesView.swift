@@ -20,8 +20,9 @@ struct BatchFilesView: View {
                             Spacer()
                             WordSupportStatusButton(model: model)
                             if !model.documents.isEmpty {
-                                Button("清空", role: .destructive) { model.clearDocuments() }
-                                    .buttonStyle(.borderless)
+                                Button("清空文件", role: .destructive) { model.clearDocuments() }
+                                    .buttonStyle(.borderedProminent)
+                                    .controlSize(.small)
                             }
                         }
 
@@ -196,7 +197,7 @@ struct PrintableDocumentRow: View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
                 Text(document.fileName)
-                    .font(.callout)
+                    .font(.body)
                     .lineLimit(1)
                     .truncationMode(.middle)
                     .layoutPriority(-1)
@@ -230,76 +231,15 @@ struct PrintableDocumentRow: View {
                             .accessibilityLabel("\(document.fileName) 的结束页")
                             .help("结束页")
 
-                        Picker("色彩", selection: outputBinding(\.colorMode, default: batchDefaults.colorMode)) {
-                            ForEach(PrintColorMode.allCases) { mode in
-                                Text(mode.displayName).tag(mode)
-                            }
-                        }
-                        .pickerStyle(.menu)
-                        .labelsHidden()
+                        Toggle("单独设置", isOn: Binding(
+                            get: { document.outputOverrides != nil },
+                            set: { document.setCustomOutputEnabled($0, using: batchDefaults) }
+                        ))
+                        .toggleStyle(.switch)
                         .controlSize(.small)
-                        .frame(width: 56)
-                        .accessibilityLabel("\(document.fileName) 的色彩")
-                        .help("色彩")
-
-                        Stepper(value: outputBinding(\.copies, default: batchDefaults.copies), in: 1...99) {
-                            Text("\(document.outputOverrides?.copies ?? batchDefaults.copies) 份")
-                                .font(.caption)
-                                .monospacedDigit()
-                        }
-                        .controlSize(.small)
-                        .frame(width: 70)
-                        .accessibilityLabel("\(document.fileName) 的份数")
-                        .help("份数")
-
-                        Picker("单双面", selection: outputBinding(\.duplexMode, default: batchDefaults.duplexMode)) {
-                            ForEach(PrintDuplexMode.allCases) { mode in
-                                Text(mode == .doubleSidedLongEdge ? "双面" : mode.displayName).tag(mode)
-                            }
-                        }
-                        .pickerStyle(.menu)
-                        .labelsHidden()
-                        .controlSize(.small)
-                        .frame(width: 52)
-                        .accessibilityLabel("\(document.fileName) 的单双面")
-                        .help("单双面；双面为长边翻转")
-
-                        Picker("纸张", selection: outputBinding(\.paperID, default: batchDefaults.paperID)) {
-                            Text("默认").tag("")
-                            ForEach(papers) { paper in
-                                Text(paper.name).tag(paper.id)
-                            }
-                        }
-                        .pickerStyle(.menu)
-                        .labelsHidden()
-                        .controlSize(.small)
-                        .frame(width: 68)
-                        .accessibilityLabel("\(document.fileName) 的纸张")
-                        .help("纸张；默认使用打印机纸张")
-
-                        Picker("方向", selection: outputBinding(\.orientation, default: batchDefaults.orientation)) {
-                            ForEach(PrintOrientation.allCases) { orientation in
-                                Text(orientation.displayName).tag(orientation)
-                            }
-                        }
-                        .pickerStyle(.menu)
-                        .labelsHidden()
-                        .controlSize(.small)
-                        .frame(width: 56)
-                        .accessibilityLabel("\(document.fileName) 的方向")
-                        .help("方向")
-
-                        if document.outputOverrides != nil {
-                            Button {
-                                document.outputOverrides = nil
-                            } label: {
-                                Image(systemName: "arrow.uturn.backward")
-                            }
-                            .buttonStyle(.borderless)
-                            .controlSize(.small)
-                            .help("恢复批次默认")
-                            .accessibilityLabel("恢复 \(document.fileName) 的批次默认设置")
-                        }
+                        .fixedSize()
+                        .padding(.leading, 8)
+                        .accessibilityLabel("\(document.fileName) 的单独设置")
                     }
                     .layoutPriority(1)
                 }
@@ -317,6 +257,72 @@ struct PrintableDocumentRow: View {
                 .accessibilityLabel("移除 \(document.fileName)")
             }
 
+            if document.outputOverrides != nil {
+                HStack(spacing: 6) {
+                    Spacer(minLength: 0)
+
+                    Picker("色彩", selection: outputBinding(\.colorMode, default: batchDefaults.colorMode)) {
+                        ForEach(PrintColorMode.allCases) { mode in
+                            Text(mode.displayName).tag(mode)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                    .labelsHidden()
+                    .controlSize(.small)
+                    .frame(width: 56)
+                    .accessibilityLabel("\(document.fileName) 的色彩")
+                    .help("色彩")
+
+                    Stepper(value: outputBinding(\.copies, default: batchDefaults.copies), in: 1...99) {
+                        Text("\(document.outputOverrides?.copies ?? batchDefaults.copies) 份")
+                            .font(.caption)
+                            .monospacedDigit()
+                    }
+                    .controlSize(.small)
+                    .frame(width: 70)
+                    .accessibilityLabel("\(document.fileName) 的份数")
+                    .help("份数")
+
+                    Picker("单双面", selection: outputBinding(\.duplexMode, default: batchDefaults.duplexMode)) {
+                        ForEach(PrintDuplexMode.allCases) { mode in
+                            Text(mode == .doubleSidedLongEdge ? "双面" : mode.displayName).tag(mode)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                    .labelsHidden()
+                    .controlSize(.small)
+                    .frame(width: 52)
+                    .accessibilityLabel("\(document.fileName) 的单双面")
+                    .help("单双面；双面为长边翻转")
+
+                    Picker("纸张", selection: outputBinding(\.paperID, default: batchDefaults.paperID)) {
+                        Text("默认").tag("")
+                        ForEach(papers) { paper in
+                            Text(paper.name).tag(paper.id)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                    .labelsHidden()
+                    .controlSize(.small)
+                    .frame(width: 68)
+                    .accessibilityLabel("\(document.fileName) 的纸张")
+                    .help("纸张；默认使用打印机纸张")
+
+                    Picker("方向", selection: outputBinding(\.orientation, default: batchDefaults.orientation)) {
+                        ForEach(PrintOrientation.allCases) { orientation in
+                            Text(orientation.displayName).tag(orientation)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                    .labelsHidden()
+                    .controlSize(.small)
+                    .frame(width: 56)
+                    .accessibilityLabel("\(document.fileName) 的方向")
+                    .help("方向")
+                }
+                .frame(maxWidth: .infinity, alignment: .trailing)
+            }
+
             if case .invalid(let message) = document.status {
                 DocumentErrorText(message)
             } else if case .failed(let message) = document.status {
@@ -325,7 +331,7 @@ struct PrintableDocumentRow: View {
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 8)
-        .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 8))
+        .background(Color.green.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
     }
 
     private func outputBinding<Value>(
@@ -335,9 +341,8 @@ struct PrintableDocumentRow: View {
         Binding(
             get: { document.outputOverrides?[keyPath: keyPath] ?? defaultValue },
             set: { newValue in
-                var overrides = document.outputOverrides ?? DocumentOutputOverrides()
-                overrides[keyPath: keyPath] = newValue
-                document.outputOverrides = overrides
+                document.setCustomOutputEnabled(true, using: batchDefaults)
+                document.outputOverrides?[keyPath: keyPath] = newValue
             }
         )
     }
@@ -424,7 +429,13 @@ struct StepHeader: View {
                     startPage: 1,
                     endPage: 12 + index,
                     status: .waiting,
-                    outputOverrides: index == 1 ? DocumentOutputOverrides(copies: 2) : nil
+                    outputOverrides: index == 1 ? DocumentOutputOverrides(
+                        colorMode: .blackAndWhite,
+                        copies: 2,
+                        duplexMode: .singleSided,
+                        paperID: "",
+                        orientation: .automatic
+                    ) : nil
                 )),
                 batchDefaults: BatchPrintSettings(),
                 papers: [
