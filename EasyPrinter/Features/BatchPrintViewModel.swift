@@ -11,7 +11,6 @@ final class BatchPrintViewModel: ObservableObject {
     enum Step {
         case home
         case files
-        case settings
     }
 
     struct Summary: Equatable {
@@ -360,7 +359,21 @@ final class BatchPrintViewModel: ObservableObject {
         bannerMessage = nil
     }
 
-    func goToSettings() {
+    func prepareForPrinting() -> Bool {
+        guard validateDocumentsForPrinting() else { return false }
+        refreshPrinters()
+        guard !settings.printerID.isEmpty,
+              let selectedPrinter,
+              selectedPrinter.state != .unavailable else {
+            bannerMessage = "请选择可用打印机。"
+            return false
+        }
+        bannerMessage = nil
+        return true
+    }
+
+    @discardableResult
+    func validateDocumentsForPrinting() -> Bool {
         var invalidCount = 0
 
         for index in documents.indices {
@@ -381,20 +394,15 @@ final class BatchPrintViewModel: ObservableObject {
 
         guard invalidCount == 0 else {
             bannerMessage = "有 \(invalidCount) 份文件不可打印，请修正页码或移除后再继续。"
-            return
+            return false
         }
         guard !documents.isEmpty else {
             bannerMessage = "请先添加文件。"
-            return
+            return false
         }
 
-        refreshPrinters()
         bannerMessage = nil
-        step = .settings
-    }
-
-    func backToFiles() {
-        step = .files
+        return true
     }
 
     func showHome() {
@@ -428,7 +436,7 @@ final class BatchPrintViewModel: ObservableObject {
                 settings.printerID = printers.first(where: { $0.isDefault && $0.state != .unavailable })?.id
                     ?? printers.first(where: { $0.state != .unavailable })?.id
                     ?? ""
-                settings.paperID = ""
+                resetPaperSelections()
             }
             if settings.printerID != previousPrinterID {
                 settings.advancedOptions.removeAll()
@@ -447,9 +455,19 @@ final class BatchPrintViewModel: ObservableObject {
     func selectPrinter(id: String) {
         guard settings.printerID != id else { return }
         settings.printerID = id
-        settings.paperID = ""
+        resetPaperSelections()
         settings.advancedOptions.removeAll()
         loadAdvancedOptions()
+    }
+
+    private func resetPaperSelections() {
+        settings.paperID = ""
+        for index in documents.indices {
+            documents[index].outputOverrides?.paperID = nil
+            if documents[index].outputOverrides?.overriddenCount == 0 {
+                documents[index].outputOverrides = nil
+            }
+        }
     }
 
     func resetAdvancedOptions() {
@@ -567,6 +585,8 @@ final class BatchPrintViewModel: ObservableObject {
             return
         }
 
+        guard validateDocumentsForPrinting() else { return }
+
         let ids = documentIDs ?? documents.filter {
             if case .waiting = $0.status { return true }
             return false
@@ -661,7 +681,8 @@ final class BatchPrintViewModel: ObservableObject {
 
             updateStatus(id: id, to: .preparing)
             do {
-                let grayscale = batch.settings.colorMode.preprocessesAsGrayscale
+                let submittedSettings = document.resolvedSettings(using: batch.settings)
+                let grayscale = submittedSettings.colorMode.preprocessesAsGrayscale
                 let currentPreparer = preparer
                 let preparedURL = try await Task.detached(priority: .userInitiated) {
                     try currentPreparer.prepare(document: document, grayscale: grayscale)
@@ -681,7 +702,6 @@ final class BatchPrintViewModel: ObservableObject {
                     document.trackingStartedAt = nil
                 }
 
-                let submittedSettings = batch.settings
                 let currentPrintSystem = printSystem
                 try await Task.detached(priority: .userInitiated) {
                     try currentPrintSystem.submitPDF(

@@ -4,55 +4,62 @@ import UniformTypeIdentifiers
 struct BatchFilesView: View {
     @ObservedObject var model: BatchPrintViewModel
     @Binding var isFileImporterPresented: Bool
+    @Binding var isPrintConfirmationPresented: Bool
     @State private var isDropTargeted = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            StepHeader(
-                title: "添加文件与文件夹",
-                subtitle: "支持 PDF、常见图片和 Word；每份文件单独设置页码，下一步统一设置打印机。"
-            )
+            StepHeader(title: "文件与打印设置", subtitle: nil)
 
-            PDFDropZone(
-                title: model.documents.isEmpty ? "拖入 PDF、图片、Word 或文件夹" : "继续添加文件或文件夹",
-                minHeight: 92,
-                isBusy: model.isScanningDroppedItems,
-                isFileImporterPresented: $isFileImporterPresented,
-                onAddFiles: { model.addDroppedItems(urls: $0) }
-            )
+            ScrollView {
+                LazyVStack(spacing: 18) {
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack(spacing: 10) {
+                            Label("文件列表（\(model.documents.count)）", systemImage: "doc.on.doc")
+                                .font(.title3.bold())
+                            Spacer()
+                            WordSupportStatusButton(model: model)
+                            if !model.documents.isEmpty {
+                                Button("清空", role: .destructive) { model.clearDocuments() }
+                                    .buttonStyle(.borderless)
+                            }
+                        }
 
-            HStack(spacing: 10) {
-                Text("文件列表（\(model.documents.count)）")
-                    .font(.headline)
-                Spacer()
-                WordSupportStatusButton(model: model)
-                if !model.documents.isEmpty {
-                    Button("清空", role: .destructive) { model.clearDocuments() }
-                        .buttonStyle(.borderless)
-                }
-            }
+                        PDFDropZone(
+                            title: model.documents.isEmpty ? "拖入 PDF、图片、Word 或文件夹" : "继续添加文件或文件夹",
+                            minHeight: 92,
+                            isBusy: model.isScanningDroppedItems,
+                            isFileImporterPresented: $isFileImporterPresented,
+                            onAddFiles: { model.addDroppedItems(urls: $0) }
+                        )
 
-            if model.documents.isEmpty {
-                ContentUnavailableView(
-                    "尚未添加文件",
-                    systemImage: "tray",
-                    description: Text("支持文件夹递归扫描；PDF 直接读取，图片自动转 PDF，Word 需要本机安装 LibreOffice。")
-                )
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                ScrollView {
-                    LazyVStack(spacing: 8) {
-                        ForEach(model.documents) { document in
-                            if let binding = model.binding(for: document.id) {
-                                PrintableDocumentRow(
-                                    document: binding,
-                                    allowsEditing: true,
-                                    onRemove: { model.removeDocument(id: document.id) }
+                        LazyVStack(spacing: 6) {
+                            if model.documents.isEmpty {
+                                ContentUnavailableView(
+                                    "尚未添加文件",
+                                    systemImage: "tray"
                                 )
+                                .padding(.vertical, 24)
+                            } else {
+                                ForEach(model.documents) { document in
+                                    if let binding = model.binding(for: document.id) {
+                                        PrintableDocumentRow(
+                                            document: binding,
+                                            batchDefaults: model.settings,
+                                            papers: model.selectedPrinter?.papers ?? [],
+                                            onRemove: { model.removeDocument(id: document.id) }
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
+                    .padding(14)
+                    .background(.quaternary.opacity(0.14), in: RoundedRectangle(cornerRadius: 12))
+
+                    BatchPrintConfigurationView(model: model)
                 }
+                .padding(.vertical, 2)
             }
 
             HStack(spacing: 10) {
@@ -63,15 +70,19 @@ struct BatchFilesView: View {
                 .keyboardShortcut(.cancelAction)
                 .help("返回首页；已添加的文件会保留为草稿")
 
-                Text("页码不能超过该文件的总页数。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-
                 Spacer()
-                Button("下一步") { model.goToSettings() }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(model.documents.isEmpty)
-                    .keyboardShortcut(.return)
+                Button("开始打印") {
+                    if model.prepareForPrinting() {
+                        isPrintConfirmationPresented = true
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(
+                    model.documents.isEmpty
+                        || model.settings.printerID.isEmpty
+                        || model.selectedPrinter?.state == .unavailable
+                )
+                .keyboardShortcut(.return)
             }
         }
         .padding(20)
@@ -177,67 +188,133 @@ private final class DroppedURLCollector: @unchecked Sendable {
 
 struct PrintableDocumentRow: View {
     @Binding var document: PrintableDocument
-    let allowsEditing: Bool
-    let onRemove: (() -> Void)?
+    let batchDefaults: BatchPrintSettings
+    let papers: [PaperSize]
+    let onRemove: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            HStack(spacing: 10) {
-                Image(systemName: "doc.text")
-                    .foregroundStyle(.secondary)
-                    .frame(width: 18)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(document.fileName)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                    if document.pageCount > 0 {
-                        Text("共 \(document.pageCount) 页")
-                            .font(.caption)
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                Text(document.fileName)
+                    .font(.callout)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .layoutPriority(-1)
+                    .frame(minWidth: 64, maxWidth: 150, alignment: .leading)
+
+                Spacer(minLength: 0)
+
+                if document.pageCount > 0 {
+                    HStack(spacing: 4) {
+                        Text("\(document.pageCount) 页")
+                            .font(.caption2)
                             .foregroundStyle(.secondary)
+                            .fixedSize()
+
+                        TextField("1", value: $document.startPage, format: .number)
+                            .textFieldStyle(.roundedBorder)
+                            .multilineTextAlignment(.center)
+                            .controlSize(.small)
+                            .frame(width: 34)
+                            .accessibilityLabel("\(document.fileName) 的起始页")
+                            .help("起始页")
+
+                        Text("–")
+                            .foregroundStyle(.secondary)
+
+                        TextField("\(document.pageCount)", value: $document.endPage, format: .number)
+                            .textFieldStyle(.roundedBorder)
+                            .multilineTextAlignment(.center)
+                            .controlSize(.small)
+                            .frame(width: 34)
+                            .accessibilityLabel("\(document.fileName) 的结束页")
+                            .help("结束页")
+
+                        Picker("色彩", selection: outputBinding(\.colorMode, default: batchDefaults.colorMode)) {
+                            ForEach(PrintColorMode.allCases) { mode in
+                                Text(mode.displayName).tag(mode)
+                            }
+                        }
+                        .pickerStyle(.menu)
+                        .labelsHidden()
+                        .controlSize(.small)
+                        .frame(width: 56)
+                        .accessibilityLabel("\(document.fileName) 的色彩")
+                        .help("色彩")
+
+                        Stepper(value: outputBinding(\.copies, default: batchDefaults.copies), in: 1...99) {
+                            Text("\(document.outputOverrides?.copies ?? batchDefaults.copies) 份")
+                                .font(.caption)
+                                .monospacedDigit()
+                        }
+                        .controlSize(.small)
+                        .frame(width: 70)
+                        .accessibilityLabel("\(document.fileName) 的份数")
+                        .help("份数")
+
+                        Picker("单双面", selection: outputBinding(\.duplexMode, default: batchDefaults.duplexMode)) {
+                            ForEach(PrintDuplexMode.allCases) { mode in
+                                Text(mode == .doubleSidedLongEdge ? "双面" : mode.displayName).tag(mode)
+                            }
+                        }
+                        .pickerStyle(.menu)
+                        .labelsHidden()
+                        .controlSize(.small)
+                        .frame(width: 52)
+                        .accessibilityLabel("\(document.fileName) 的单双面")
+                        .help("单双面；双面为长边翻转")
+
+                        Picker("纸张", selection: outputBinding(\.paperID, default: batchDefaults.paperID)) {
+                            Text("默认").tag("")
+                            ForEach(papers) { paper in
+                                Text(paper.name).tag(paper.id)
+                            }
+                        }
+                        .pickerStyle(.menu)
+                        .labelsHidden()
+                        .controlSize(.small)
+                        .frame(width: 68)
+                        .accessibilityLabel("\(document.fileName) 的纸张")
+                        .help("纸张；默认使用打印机纸张")
+
+                        Picker("方向", selection: outputBinding(\.orientation, default: batchDefaults.orientation)) {
+                            ForEach(PrintOrientation.allCases) { orientation in
+                                Text(orientation.displayName).tag(orientation)
+                            }
+                        }
+                        .pickerStyle(.menu)
+                        .labelsHidden()
+                        .controlSize(.small)
+                        .frame(width: 56)
+                        .accessibilityLabel("\(document.fileName) 的方向")
+                        .help("方向")
+
+                        if document.outputOverrides != nil {
+                            Button {
+                                document.outputOverrides = nil
+                            } label: {
+                                Image(systemName: "arrow.uturn.backward")
+                            }
+                            .buttonStyle(.borderless)
+                            .controlSize(.small)
+                            .help("恢复批次默认")
+                            .accessibilityLabel("恢复 \(document.fileName) 的批次默认设置")
+                        }
                     }
+                    .layoutPriority(1)
                 }
-                Spacer(minLength: 8)
 
                 DocumentStatusLabel(status: document.status)
+                    .fixedSize()
 
-                if let onRemove {
-                    Button(action: onRemove) {
-                        Image(systemName: "xmark.circle.fill")
-                            .foregroundStyle(.secondary)
-                    }
-                    .buttonStyle(.plain)
-                    .help("移除文件")
-                    .accessibilityLabel("移除 \(document.fileName)")
-                }
-            }
-
-            if allowsEditing, document.pageCount > 0 {
-                HStack(spacing: 8) {
-                    Text("起始页")
-                    TextField("1", value: $document.startPage, format: .number)
-                        .textFieldStyle(.roundedBorder)
-                        .multilineTextAlignment(.center)
-                        .frame(width: 64)
-                        .accessibilityLabel("\(document.fileName) 的起始页")
-
-                    Text("结束页")
-                    TextField("\(document.pageCount)", value: $document.endPage, format: .number)
-                        .textFieldStyle(.roundedBorder)
-                        .multilineTextAlignment(.center)
-                        .frame(width: 64)
-                        .accessibilityLabel("\(document.fileName) 的结束页")
-
-                    Spacer()
-                    Text("共 \(document.pageCount) 页")
-                        .font(.callout)
+                Button(action: onRemove) {
+                    Image(systemName: "xmark.circle.fill")
                         .foregroundStyle(.secondary)
                 }
-                .padding(.leading, 28)
-            } else if document.pageCount > 0 {
-                Text("打印第 \(document.startPage)–\(document.endPage) 页")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .padding(.leading, 28)
+                .buttonStyle(.plain)
+                .controlSize(.small)
+                .help("移除文件")
+                .accessibilityLabel("移除 \(document.fileName)")
             }
 
             if case .invalid(let message) = document.status {
@@ -246,9 +323,23 @@ struct PrintableDocumentRow: View {
                 DocumentErrorText(message)
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 8)
         .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    private func outputBinding<Value>(
+        _ keyPath: WritableKeyPath<DocumentOutputOverrides, Value?>,
+        default defaultValue: Value
+    ) -> Binding<Value> {
+        Binding(
+            get: { document.outputOverrides?[keyPath: keyPath] ?? defaultValue },
+            set: { newValue in
+                var overrides = document.outputOverrides ?? DocumentOutputOverrides()
+                overrides[keyPath: keyPath] = newValue
+                document.outputOverrides = overrides
+            }
+        )
     }
 }
 
@@ -300,15 +391,59 @@ struct DocumentStatusLabel: View {
 
 struct StepHeader: View {
     let title: String
-    let subtitle: String
+    let subtitle: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(title)
                 .font(.title2.bold())
-            Text(subtitle)
-                .font(.callout)
-                .foregroundStyle(.secondary)
+            if let subtitle {
+                Text(subtitle)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
         }
     }
+}
+
+#Preview("Compact Document Rows") {
+    let names = [
+        "季度财务报告.pdf",
+        "产品说明书.docx",
+        "设备现场照片.png",
+        "这是一个用于验证长文件名显示效果的批量打印文档.pdf",
+        "会议纪要.pdf",
+        "合同扫描件.pdf"
+    ]
+    VStack(spacing: 6) {
+        ForEach(names.indices, id: \.self) { index in
+            PrintableDocumentRow(
+                document: .constant(PrintableDocument(
+                    url: URL(fileURLWithPath: "/tmp/\(names[index])"),
+                    pageCount: 12 + index,
+                    startPage: 1,
+                    endPage: 12 + index,
+                    status: .waiting,
+                    outputOverrides: index == 1 ? DocumentOutputOverrides(copies: 2) : nil
+                )),
+                batchDefaults: BatchPrintSettings(),
+                papers: [
+                    PaperSize(id: "iso_a4_210x297mm", name: "A4", width: 595, height: 842),
+                    PaperSize(id: "iso_a5_148x210mm", name: "A5", width: 420, height: 595)
+                ],
+                onRemove: { }
+            )
+        }
+    }
+    .padding(20)
+    .frame(width: 640)
+}
+
+#Preview("Print Setup Sections") {
+    BatchFilesView(
+        model: BatchPrintViewModel(printSystem: MacPrintSystem(), preparer: nil),
+        isFileImporterPresented: .constant(false),
+        isPrintConfirmationPresented: .constant(false)
+    )
+    .frame(width: 760, height: 900)
 }

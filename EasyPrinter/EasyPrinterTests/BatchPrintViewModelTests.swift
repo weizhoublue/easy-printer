@@ -60,13 +60,8 @@ final class BatchPrintViewModelTests: XCTestCase {
         XCTAssertTrue(model.documents.isEmpty)
 
         model.addFiles(urls: [try makePDF(named: "draft-again.pdf")])
-        model.goToSettings()
-        if case .settings = model.step { } else {
-            XCTFail("Draft should still be editable while another batch submits")
-        }
-        model.backToFiles()
         if case .files = model.step { } else {
-            XCTFail("Back to files should work while another batch submits")
+            XCTFail("Draft should remain editable on the combined page while another batch submits")
         }
 
         model.startPrinting()
@@ -94,7 +89,7 @@ final class BatchPrintViewModelTests: XCTestCase {
         XCTAssertEqual(printSystem.submittedFileNames, ["first.pdf"])
     }
 
-    func testStartAndEndPagesDefaultToAllPagesAndRemainAfterNavigation() throws {
+    func testStartAndEndPagesDefaultToAllPagesAndRemainAfterValidation() throws {
         let model = BatchPrintViewModel(printSystem: PrintSystemStub(), preparer: PrintPreparerStub())
         model.addFiles(urls: [try makePDF(named: "document.pdf", pageCount: 3)])
         let document = try XCTUnwrap(model.documents.first)
@@ -107,12 +102,11 @@ final class BatchPrintViewModelTests: XCTestCase {
         let binding = try XCTUnwrap(model.binding(for: document.id))
         binding.wrappedValue.startPage = 2
         binding.wrappedValue.endPage = 3
-        model.goToSettings()
-        guard case .settings = model.step else {
-            return XCTFail("Valid start and end pages should enter settings")
-        }
-        model.backToFiles()
+        XCTAssertTrue(model.validateDocumentsForPrinting())
 
+        if case .files = model.step { } else {
+            XCTFail("Validation should remain on the combined files and settings page")
+        }
         XCTAssertEqual(model.documents[0].startPage, 2)
         XCTAssertEqual(model.documents[0].endPage, 3)
         XCTAssertEqual(model.documents[0].pageRange, "2-3")
@@ -235,26 +229,31 @@ final class BatchPrintViewModelTests: XCTestCase {
         XCTAssertTrue(model.documents.isEmpty)
     }
 
-    func testEndPageBeyondTotalBlocksTransitionToSettings() throws {
-        let model = BatchPrintViewModel(printSystem: PrintSystemStub(), preparer: PrintPreparerStub())
+    func testEndPageBeyondTotalBlocksPrintSubmission() async throws {
+        let printSystem = PrintSystemStub()
+        let model = BatchPrintViewModel(printSystem: printSystem, preparer: PrintPreparerStub())
         model.addFiles(urls: [try makePDF(named: "document.pdf", pageCount: 2)])
         let document = try XCTUnwrap(model.documents.first)
         let binding = try XCTUnwrap(model.binding(for: document.id))
         binding.wrappedValue.endPage = 3
 
-        model.goToSettings()
+        model.startPrinting()
+        await waitUntil { !model.isPrinting }
 
         if case .files = model.step { } else {
-            XCTFail("An end page beyond the PDF total must remain on the files step")
+            XCTFail("An end page beyond the PDF total must remain on the combined page")
         }
         guard case .invalid(let message) = model.documents[0].status else {
             return XCTFail("Expected an invalid document status")
         }
         XCTAssertTrue(message.contains("1-2"))
+        XCTAssertTrue(printSystem.submittedFileNames.isEmpty)
+        XCTAssertTrue(model.batches.isEmpty)
     }
 
-    func testInvalidPageRangeBlocksTransitionToSettings() throws {
-        let model = BatchPrintViewModel(printSystem: PrintSystemStub(), preparer: PrintPreparerStub())
+    func testInvalidPageRangeBlocksPrintSubmission() async throws {
+        let printSystem = PrintSystemStub()
+        let model = BatchPrintViewModel(printSystem: printSystem, preparer: PrintPreparerStub())
         model.addFiles(urls: [try makePDF(named: "document.pdf")])
         guard let id = model.documents.first?.id, let binding = model.binding(for: id) else {
             return XCTFail("Missing imported document")
@@ -262,14 +261,128 @@ final class BatchPrintViewModelTests: XCTestCase {
         binding.wrappedValue.startPage = 5
         binding.wrappedValue.endPage = 3
 
-        model.goToSettings()
+        model.startPrinting()
+        await waitUntil { !model.isPrinting }
 
         if case .files = model.step { } else {
-            XCTFail("Invalid ranges must remain on the files step")
+            XCTFail("Invalid ranges must remain on the combined page")
         }
         guard case .invalid = model.documents[0].status else {
             return XCTFail("Expected an invalid document status")
         }
+        XCTAssertTrue(printSystem.submittedFileNames.isEmpty)
+        XCTAssertTrue(model.batches.isEmpty)
+    }
+
+    func testDocumentOverridesResolvePerFieldAndLegacyDocumentsUseBatchDefaults() throws {
+        let overridden = PrintableDocument(
+            url: URL(fileURLWithPath: "/tmp/override.pdf"),
+            pageCount: 1,
+            startPage: 1,
+            endPage: 1,
+            status: .waiting,
+            outputOverrides: DocumentOutputOverrides(colorMode: .color)
+        )
+        var defaults = BatchPrintSettings(
+            colorMode: .blackAndWhite,
+            copies: 1,
+            duplexMode: .singleSided,
+            paperID: "iso-a4",
+            orientation: .automatic
+        )
+
+        var resolved = overridden.resolvedSettings(using: defaults)
+        XCTAssertEqual(resolved.colorMode, .color)
+        XCTAssertEqual(resolved.copies, 1)
+        XCTAssertEqual(resolved.duplexMode, .singleSided)
+        XCTAssertEqual(resolved.paperID, "iso-a4")
+        XCTAssertEqual(resolved.orientation, .automatic)
+
+        defaults.copies = 3
+        defaults.duplexMode = .doubleSidedLongEdge
+        resolved = overridden.resolvedSettings(using: defaults)
+        XCTAssertEqual(resolved.colorMode, .color)
+        XCTAssertEqual(resolved.copies, 3)
+        XCTAssertEqual(resolved.duplexMode, .doubleSidedLongEdge)
+
+        var restored = overridden
+        restored.outputOverrides = nil
+        XCTAssertEqual(restored.resolvedSettings(using: defaults), defaults)
+
+        let decodedOverride = try JSONDecoder().decode(
+            PrintableDocument.self,
+            from: JSONEncoder().encode(overridden)
+        )
+        XCTAssertEqual(decodedOverride.outputOverrides, overridden.outputOverrides)
+        XCTAssertEqual(decodedOverride.resolvedSettings(using: defaults).colorMode, .color)
+
+        let legacyDocument = PrintableDocument(
+            url: URL(fileURLWithPath: "/tmp/legacy.pdf"),
+            pageCount: 1,
+            startPage: 1,
+            endPage: 1,
+            status: .waiting
+        )
+        let decodedLegacy = try JSONDecoder().decode(
+            PrintableDocument.self,
+            from: JSONEncoder().encode(legacyDocument)
+        )
+        XCTAssertNil(decodedLegacy.outputOverrides)
+        XCTAssertEqual(decodedLegacy.resolvedSettings(using: defaults), defaults)
+    }
+
+    func testEachDocumentSubmitsItsOwnResolvedSettingsInListOrder() async throws {
+        let printSystem = PrintSystemStub()
+        let preparer = PrintPreparerStub()
+        let model = BatchPrintViewModel(printSystem: printSystem, preparer: preparer)
+        model.settings = BatchPrintSettings(
+            printerID: "test-printer",
+            colorMode: .blackAndWhite,
+            copies: 2,
+            duplexMode: .doubleSidedLongEdge,
+            paperID: "iso-a4",
+            orientation: .automatic,
+            advancedOptions: ["InputSlot": "2Tray"]
+        )
+        model.addFiles(urls: [
+            try makePDF(named: "first.pdf"),
+            try makePDF(named: "second.pdf")
+        ])
+        let firstID = try XCTUnwrap(model.documents.first?.id)
+        let secondID = try XCTUnwrap(model.documents.last?.id)
+        model.binding(for: firstID)?.wrappedValue.outputOverrides = DocumentOutputOverrides(
+            colorMode: .color,
+            copies: 3,
+            orientation: .landscape
+        )
+        model.binding(for: secondID)?.wrappedValue.outputOverrides = DocumentOutputOverrides(
+            duplexMode: .singleSided,
+            paperID: "iso-a3"
+        )
+
+        model.startPrinting()
+        await waitUntil { !model.isPrinting }
+
+        XCTAssertEqual(printSystem.submittedFileNames, ["first.pdf", "second.pdf"])
+        XCTAssertEqual(preparer.grayscaleValues, [false, true])
+        let submittedSettings = printSystem.submittedSettings
+        XCTAssertEqual(submittedSettings.count, 2)
+        XCTAssertEqual(submittedSettings[0].colorMode, .color)
+        XCTAssertEqual(submittedSettings[0].copies, 3)
+        XCTAssertEqual(submittedSettings[0].duplexMode, .doubleSidedLongEdge)
+        XCTAssertEqual(submittedSettings[0].paperID, "iso-a4")
+        XCTAssertEqual(submittedSettings[0].orientation, .landscape)
+        XCTAssertEqual(submittedSettings[1].colorMode, .blackAndWhite)
+        XCTAssertEqual(submittedSettings[1].copies, 2)
+        XCTAssertEqual(submittedSettings[1].duplexMode, .singleSided)
+        XCTAssertEqual(submittedSettings[1].paperID, "iso-a3")
+        XCTAssertEqual(submittedSettings[1].orientation, .automatic)
+        XCTAssertEqual(submittedSettings.map(\.printerID), ["test-printer", "test-printer"])
+        XCTAssertEqual(submittedSettings.map(\.advancedOptions), [["InputSlot": "2Tray"], ["InputSlot": "2Tray"]])
+        let batch = try XCTUnwrap(model.batches.first)
+        XCTAssertEqual(batch.settings, model.settings)
+        XCTAssertNotNil(batch.documents[0].outputOverrides)
+        XCTAssertNotNil(batch.documents[1].outputOverrides)
     }
 
     func testSubmittedBatchesRemainIndependentlyOnHomeAndCanBeDeleted() async throws {
@@ -431,6 +544,7 @@ final class BatchPrintViewModelTests: XCTestCase {
 
         XCTAssertEqual(batch.documents.count, 3)
         XCTAssertEqual(batch.selectedPageCount, 3)
+        XCTAssertEqual(batch.totalCopies, 6)
         XCTAssertEqual(batch.settings.copies, 3)
     }
 
@@ -531,6 +645,29 @@ final class BatchPrintViewModelTests: XCTestCase {
         )
 
         XCTAssertEqual(model.printerSummary, .init(total: 6, available: 2))
+    }
+
+    func testSelectingPrinterClearsOnlyPaperOverridesFromDraftDocuments() throws {
+        let first = SystemPrinter(id: "first", name: "First", isDefault: true, state: .idle, papers: [], health: .healthy)
+        let second = SystemPrinter(id: "second", name: "Second", isDefault: false, state: .idle, papers: [], health: .healthy)
+        let model = BatchPrintViewModel(
+            printSystem: PrintSystemStub(printers: [first, second]),
+            preparer: PrintPreparerStub()
+        )
+        model.settings.paperID = "first-a4"
+        model.addFiles(urls: [try makePDF(named: "paper.pdf")])
+        let id = try XCTUnwrap(model.documents.first?.id)
+        model.binding(for: id)?.wrappedValue.outputOverrides = DocumentOutputOverrides(
+            colorMode: .color,
+            paperID: "first-letter"
+        )
+
+        model.selectPrinter(id: "second")
+
+        let document = try XCTUnwrap(model.documents.first)
+        XCTAssertEqual(model.settings.paperID, "")
+        XCTAssertEqual(document.outputOverrides?.colorMode, .color)
+        XCTAssertNil(document.outputOverrides?.paperID)
     }
 
     func testSelectingPrinterReloadsAdvancedOptionsAndClearsOverrides() {
@@ -680,6 +817,7 @@ nonisolated private final class PrintSystemStub: PrintSystem, @unchecked Sendabl
     private let printerList: [SystemPrinter]
     private let advancedOptionList: [PrinterAdvancedOption]
     private var submittedNames: [String] = []
+    private var recordedSettings: [BatchPrintSettings] = []
     private var trackingNames: [String] = []
     private var fileNameToFail: String?
 
@@ -729,8 +867,15 @@ nonisolated private final class PrintSystemStub: PrintSystem, @unchecked Sendabl
         }
         lock.lock()
         submittedNames.append(url.lastPathComponent)
+        recordedSettings.append(settings)
         trackingNames.append(trackingName)
         lock.unlock()
+    }
+
+    var submittedSettings: [BatchPrintSettings] {
+        lock.lock()
+        defer { lock.unlock() }
+        return recordedSettings
     }
 
     var recordedTrackingNames: [String] {

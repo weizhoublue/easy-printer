@@ -10,10 +10,7 @@ struct BatchHistoryView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            StepHeader(
-                title: "打印任务中心",
-                subtitle: "拖入 PDF、图片、Word 或文件夹直接开始新批次；每个批次独立追踪，队列状态不代表已实际出纸。"
-            )
+            StepHeader(title: "打印任务中心", subtitle: nil)
 
             RuntimeEnvironmentStatus(model: model)
 
@@ -39,15 +36,6 @@ struct BatchHistoryView: View {
                     .help("从当前草稿移除已添加的文件；不会删除原始文件")
                 }
 
-                if let lastQueueRefresh = model.lastQueueRefresh {
-                    Text("更新于 \(lastQueueRefresh.formatted(date: .omitted, time: .standard))")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                } else if model.hasJobsToRefresh {
-                    Text("活动任务每 2 秒自动更新")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
                 Spacer()
             }
 
@@ -66,8 +54,7 @@ struct BatchHistoryView: View {
             if model.batches.isEmpty {
                 ContentUnavailableView(
                     "近 \(BatchPrintViewModel.historyRetentionDays) 天还没有打印批次",
-                    systemImage: "tray",
-                    description: Text("拖入 PDF、图片、Word 或文件夹，会递归扫描并进入页码设置。")
+                    systemImage: "tray"
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
@@ -148,10 +135,10 @@ private struct BatchHistoryCard: View {
                     HStack(spacing: 14) {
                         BatchStat(title: "文件", value: batch.documents.count)
                         BatchStat(title: "页数", value: batch.selectedPageCount)
-                        BatchStat(title: "份数", value: batch.settings.copies)
+                        BatchStat(title: "总份数", value: batch.totalCopies)
                     }
                     .padding(.top, 1)
-                    .help("页数为所有文件所选打印范围合计，不乘份数；份数为每份文件的打印份数")
+                    .help("页数为所有文件所选打印范围合计，不乘份数；总份数为各文件实际打印份数之和")
                 }
                 Spacer()
                 Button(action: onDelete) {
@@ -193,7 +180,7 @@ private struct BatchHistoryCard: View {
             if isExpanded {
                 Divider()
                 ForEach(batch.documents) { document in
-                    BatchHistoryDocumentRow(document: document)
+                    BatchHistoryDocumentRow(document: document, batchDefaults: batch.settings)
                 }
 
                 HStack {
@@ -214,6 +201,11 @@ private struct BatchHistoryCard: View {
 
 private struct BatchHistoryDocumentRow: View {
     let document: PrintableDocument
+    let batchDefaults: BatchPrintSettings
+
+    private var resolvedSettings: BatchPrintSettings {
+        document.resolvedSettings(using: batchDefaults)
+    }
 
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
@@ -224,6 +216,9 @@ private struct BatchHistoryDocumentRow: View {
                     .lineLimit(1)
                     .truncationMode(.middle)
                 Text("第 \(document.startPage)–\(document.endPage) 页，共 \(document.pageCount) 页")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Text("\(resolvedSettings.colorMode.displayName) · \(resolvedSettings.copies) 份 · \(resolvedSettings.duplexMode.displayName) · \(resolvedSettings.orientation.displayName)")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 if case .failed(let message) = document.status {

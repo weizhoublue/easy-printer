@@ -23,9 +23,19 @@ final class EasyPrinterUITests: XCTestCase {
     }
 
     @MainActor
-    func testPrinterDetailsAreCollapsedByDefaultAndCanBeExpanded() throws {
+    private func launchApp() -> XCUIApplication {
         let app = XCUIApplication()
         app.launch()
+        if !app.windows.firstMatch.waitForExistence(timeout: 2) {
+            app.menuBars.menuBarItems["File"].click()
+            app.menuItems["New Easy Printer Window"].click()
+        }
+        return app
+    }
+
+    @MainActor
+    func testPrinterDetailsAreCollapsedByDefaultAndCanBeExpanded() throws {
+        let app = launchApp()
 
         let expandButton = app.buttons["展开打印机详情"]
         guard expandButton.waitForExistence(timeout: 5), expandButton.isHittable else {
@@ -42,6 +52,19 @@ final class EasyPrinterUITests: XCTestCase {
 
         app.buttons["收起打印机详情"].click()
         XCTAssertFalse(details.exists)
+    }
+
+    @MainActor
+    func testVersionAndBuildNumberAreVisible() {
+        let app = launchApp()
+
+        let version = app.staticTexts["ApplicationVersion"]
+        XCTAssertTrue(version.waitForExistence(timeout: 5))
+        let versionText = version.value as? String
+        XCTAssertNotNil(versionText?.range(
+            of: #"^Easy Printer · 版本 .+ · 构建 .+$"#,
+            options: .regularExpression
+        ))
     }
 
     @MainActor

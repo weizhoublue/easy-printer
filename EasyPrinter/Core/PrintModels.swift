@@ -181,6 +181,34 @@ enum PrintOrientation: String, CaseIterable, Identifiable, Sendable, Codable {
     }
 }
 
+nonisolated struct DocumentOutputOverrides: Equatable, Sendable, Codable {
+    var colorMode: PrintColorMode?
+    var copies: Int?
+    var duplexMode: PrintDuplexMode?
+    var paperID: String?
+    var orientation: PrintOrientation?
+
+    init(
+        colorMode: PrintColorMode? = nil,
+        copies: Int? = nil,
+        duplexMode: PrintDuplexMode? = nil,
+        paperID: String? = nil,
+        orientation: PrintOrientation? = nil
+    ) {
+        self.colorMode = colorMode
+        self.copies = copies
+        self.duplexMode = duplexMode
+        self.paperID = paperID
+        self.orientation = orientation
+    }
+
+    var overriddenCount: Int {
+        [colorMode != nil, copies != nil, duplexMode != nil, paperID != nil, orientation != nil]
+            .filter { $0 }
+            .count
+    }
+}
+
 nonisolated struct BatchPrintSettings: Equatable, Sendable, Codable {
     var printerID: String
     var colorMode: PrintColorMode
@@ -303,6 +331,7 @@ nonisolated struct PrintableDocument: Identifiable, Equatable, Sendable, Codable
     var trackingStartedAt: Date?
     var convertedPDFURL: URL?
     var sourceModifiedAt: Date?
+    var outputOverrides: DocumentOutputOverrides?
 
     init(
         id: UUID = UUID(),
@@ -316,7 +345,8 @@ nonisolated struct PrintableDocument: Identifiable, Equatable, Sendable, Codable
         queueState: PrintJobQueueState? = nil,
         trackingStartedAt: Date? = nil,
         convertedPDFURL: URL? = nil,
-        sourceModifiedAt: Date? = nil
+        sourceModifiedAt: Date? = nil,
+        outputOverrides: DocumentOutputOverrides? = nil
     ) {
         self.id = id
         self.url = url
@@ -330,12 +360,24 @@ nonisolated struct PrintableDocument: Identifiable, Equatable, Sendable, Codable
         self.trackingStartedAt = trackingStartedAt
         self.convertedPDFURL = convertedPDFURL
         self.sourceModifiedAt = sourceModifiedAt
+        self.outputOverrides = outputOverrides
     }
 
     var fileName: String { url.lastPathComponent }
     var printablePDFURL: URL { convertedPDFURL ?? url }
     var pageRange: String {
         startPage == endPage ? "\(startPage)" : "\(startPage)-\(endPage)"
+    }
+
+    func resolvedSettings(using defaults: BatchPrintSettings) -> BatchPrintSettings {
+        var resolved = defaults
+        guard let outputOverrides else { return resolved }
+        if let colorMode = outputOverrides.colorMode { resolved.colorMode = colorMode }
+        if let copies = outputOverrides.copies { resolved.copies = copies }
+        if let duplexMode = outputOverrides.duplexMode { resolved.duplexMode = duplexMode }
+        if let paperID = outputOverrides.paperID { resolved.paperID = paperID }
+        if let orientation = outputOverrides.orientation { resolved.orientation = orientation }
+        return resolved
     }
 }
 
@@ -370,6 +412,15 @@ nonisolated struct PrintBatch: Identifiable, Equatable, Sendable, Codable {
                 return total
             }
             return total + (document.endPage - document.startPage + 1)
+        }
+    }
+
+    var totalCopies: Int {
+        documents.reduce(0) { total, document in
+            guard document.pageCount > 0, document.endPage >= document.startPage else {
+                return total
+            }
+            return total + document.resolvedSettings(using: settings).copies
         }
     }
 }

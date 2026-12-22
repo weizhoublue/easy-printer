@@ -7,15 +7,27 @@ struct ContentView: View {
     @State private var isPrintConfirmationPresented = false
 
     var body: some View {
-        Group {
-            switch model.step {
-            case .home:
-                BatchHistoryView(model: model, isFileImporterPresented: $isFileImporterPresented)
-            case .files:
-                BatchFilesView(model: model, isFileImporterPresented: $isFileImporterPresented)
-            case .settings:
-                BatchSettingsView(model: model, isPrintConfirmationPresented: $isPrintConfirmationPresented)
+        VStack(spacing: 0) {
+            Group {
+                switch model.step {
+                case .home:
+                    BatchHistoryView(model: model, isFileImporterPresented: $isFileImporterPresented)
+                case .files:
+                    BatchFilesView(
+                        model: model,
+                        isFileImporterPresented: $isFileImporterPresented,
+                        isPrintConfirmationPresented: $isPrintConfirmationPresented
+                    )
+                }
             }
+
+            Divider()
+            Text(versionDescription)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 6)
+                .accessibilityIdentifier("ApplicationVersion")
         }
         .frame(minWidth: 640, idealWidth: 700, minHeight: 480, idealHeight: 540)
         .task {
@@ -38,7 +50,7 @@ struct ContentView: View {
                 Button("开始打印") { model.startPrinting() }
             },
             message: {
-                Text("将按列表顺序把 \(model.documents.count) 份文件提交到“\(model.selectedPrinter?.name ?? "所选打印机")”。每份 \(model.settings.copies) 份，任务提交后不代表已实际出纸。")
+                Text("将按列表顺序把 \(model.documents.count) 份文件提交到“\(model.selectedPrinter?.name ?? "所选打印机")”。每份文件使用各自的输出设置，提交完当前文件的全部份数后再提交下一份；任务提交后不代表已实际出纸。")
             }
         )
         .alert(
@@ -54,6 +66,13 @@ struct ContentView: View {
                 Text(model.bannerMessage ?? "")
             }
         )
+    }
+
+    private var versionDescription: String {
+        let information = Bundle.main.infoDictionary
+        let version = information?["CFBundleShortVersionString"] as? String ?? "未知"
+        let build = information?["CFBundleVersion"] as? String ?? "未知"
+        return "Easy Printer · 版本 \(version) · 构建 \(build)"
     }
 }
 
