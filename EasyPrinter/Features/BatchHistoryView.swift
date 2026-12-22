@@ -18,7 +18,7 @@ struct BatchHistoryView: View {
             PrinterOverviewSummary(model: model, isExpanded: $isPrinterOverviewExpanded)
 
             HStack {
-                Text("历史打印任务")
+                Text("本周历史打印")
                     .font(.title3.bold())
                     .foregroundStyle(.primary)
                 Spacer()
