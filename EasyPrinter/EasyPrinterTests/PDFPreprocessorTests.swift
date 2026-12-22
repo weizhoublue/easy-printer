@@ -138,6 +138,77 @@ final class PDFPreprocessorTests: XCTestCase {
         }
     }
 
+    func testFreeTextAnnotationIsRenderedIntoOutput() throws {
+        let sourceURL = try makeAnnotatedPDF()
+        let selection = try PageRangeParser.parse("", pageCount: 1)
+        let outputURL = temporaryDirectory.appendingPathComponent("annotated.pdf")
+
+        _ = try PDFPreprocessor().preprocess(
+            sourceURL: sourceURL,
+            selection: selection,
+            grayscale: false,
+            outputURL: outputURL
+        )
+
+        let output = try XCTUnwrap(CGPDFDocument(outputURL as CFURL))
+        let bounds = try inkBounds(in: output, pageNumber: 1)
+        XCTAssertFalse(bounds.isNull, "Text added as a PDF annotation was dropped")
+        XCTAssertLessThan(bounds.minY, 100, "Annotation was drawn at an unexpected position: \(bounds)")
+    }
+
+    func testFreeTextAnnotationFollowsRotatedPage() throws {
+        let sourceURL = try makeAnnotatedPDF(rotation: 90)
+        let selection = try PageRangeParser.parse("", pageCount: 1)
+        let outputURL = temporaryDirectory.appendingPathComponent("annotated-rotated.pdf")
+
+        _ = try PDFPreprocessor().preprocess(
+            sourceURL: sourceURL,
+            selection: selection,
+            grayscale: false,
+            outputURL: outputURL
+        )
+
+        let output = try XCTUnwrap(CGPDFDocument(outputURL as CFURL))
+        let bounds = try inkBounds(in: output, pageNumber: 1)
+        XCTAssertFalse(bounds.isNull, "Annotation on a rotated page was dropped")
+        XCTAssertGreaterThan(bounds.maxX, 150, "Annotation did not follow page rotation: \(bounds)")
+    }
+
+    func testGrayscaleRasterizationRespectsAnnotationPrintFlags() throws {
+        let sourceURL = try makeAnnotatedPDF(mixedPrintFlags: true)
+        let selection = try PageRangeParser.parse("", pageCount: 1)
+        let outputURL = temporaryDirectory.appendingPathComponent("annotation-print-flags.pdf")
+
+        _ = try PDFPreprocessor().preprocess(
+            sourceURL: sourceURL,
+            selection: selection,
+            grayscale: true,
+            outputURL: outputURL
+        )
+
+        let output = try XCTUnwrap(CGPDFDocument(outputURL as CFURL))
+        let text = try inkBounds(
+            in: output,
+            pageNumber: 1,
+            region: CGRect(x: 10, y: 20, width: 180, height: 90)
+        )
+        XCTAssertFalse(text.isNull, "Printable text was dropped during grayscale rasterization")
+
+        let screenOnly = try inkBounds(
+            in: output,
+            pageNumber: 1,
+            region: CGRect(x: 10, y: 130, width: 80, height: 80)
+        )
+        XCTAssertTrue(screenOnly.isNull, "Screen-only annotation was included in print output: \(screenOnly)")
+
+        let printOnly = try inkBounds(
+            in: output,
+            pageNumber: 1,
+            region: CGRect(x: 110, y: 130, width: 80, height: 80)
+        )
+        XCTAssertFalse(printOnly.isNull, "Print-only annotation was dropped during grayscale rasterization")
+    }
+
     func testImporterReadsPageCountAndDefaultRange() throws {
         let sourceURL = try makePDF(pageCount: 4)
         let document = try PDFDocumentImporter().importDocument(at: sourceURL)
@@ -180,6 +251,63 @@ final class PDFPreprocessorTests: XCTestCase {
         XCTAssertThrowsError(try PDFDocumentImporter().importDocument(at: sourceURL)) { error in
             XCTAssertEqual(error as? PDFImportError, .printingNotAllowed)
         }
+    }
+
+    private func makeAnnotatedPDF(rotation: Int = 0, mixedPrintFlags: Bool = false) throws -> URL {
+        let sourceURL = temporaryDirectory.appendingPathComponent("annotation-source-\(UUID().uuidString).pdf")
+        var pageBox = CGRect(x: 0, y: 0, width: 200, height: 300)
+        let context = try XCTUnwrap(CGContext(sourceURL as CFURL, mediaBox: &pageBox, nil))
+        context.beginPage(mediaBox: &pageBox)
+        context.setFillColor(CGColor(gray: 1, alpha: 1))
+        context.fill(pageBox)
+        if mixedPrintFlags {
+            context.setFillColor(CGColor(red: 1, green: 0, blue: 0, alpha: 1))
+            context.fill(CGRect(x: 80, y: 20, width: 40, height: 40))
+        }
+        context.endPage()
+        context.closePDF()
+
+        let document = try XCTUnwrap(PDFDocument(url: sourceURL))
+        let page = try XCTUnwrap(document.page(at: 0))
+        page.rotation = rotation
+        let annotation = PDFAnnotation(
+            bounds: CGRect(x: 20, y: 200, width: 160, height: 60),
+            forType: .freeText,
+            withProperties: nil
+        )
+        annotation.contents = "Added in Preview"
+        annotation.font = NSFont.systemFont(ofSize: 28)
+        annotation.fontColor = .black
+        annotation.shouldPrint = true
+        page.addAnnotation(annotation)
+
+        if mixedPrintFlags {
+            let screenOnly = PDFAnnotation(
+                bounds: CGRect(x: 20, y: 110, width: 50, height: 50),
+                forType: .square,
+                withProperties: nil
+            )
+            screenOnly.color = .black
+            screenOnly.interiorColor = .black
+            screenOnly.shouldDisplay = true
+            screenOnly.shouldPrint = false
+            page.addAnnotation(screenOnly)
+
+            let printOnly = PDFAnnotation(
+                bounds: CGRect(x: 130, y: 110, width: 50, height: 50),
+                forType: .square,
+                withProperties: nil
+            )
+            printOnly.color = .black
+            printOnly.interiorColor = .black
+            printOnly.shouldDisplay = false
+            printOnly.shouldPrint = true
+            page.addAnnotation(printOnly)
+        }
+
+        let outputURL = temporaryDirectory.appendingPathComponent("annotation-\(UUID().uuidString).pdf")
+        XCTAssertTrue(document.write(to: outputURL))
+        return outputURL
     }
 
     private func makePDF(pageCount: Int, color: CGColor = CGColor(red: 1, green: 0, blue: 0, alpha: 1)) throws -> URL {
@@ -270,7 +398,8 @@ final class PDFPreprocessorTests: XCTestCase {
         in document: CGPDFDocument,
         pageNumber: Int,
         width: Int = 200,
-        height: Int = 300
+        height: Int = 300,
+        region: CGRect? = nil
     ) throws -> CGRect {
         let page = try XCTUnwrap(document.page(at: pageNumber))
         let pageBox = page.getBoxRect(.cropBox)
@@ -297,6 +426,8 @@ final class PDFPreprocessorTests: XCTestCase {
         var maxY = -1
         for row in 0..<height {
             for column in 0..<width {
+                let point = CGPoint(x: column, y: row)
+                if let region, !region.contains(point) { continue }
                 let offset = row * bytesPerRow + column * 4
                 if pixels[offset] < 250 || pixels[offset + 1] < 250 || pixels[offset + 2] < 250 {
                     minX = min(minX, column)

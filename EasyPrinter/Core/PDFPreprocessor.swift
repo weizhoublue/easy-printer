@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import PDFKit
 import Quartz
 
 struct PDFPreprocessReport: Equatable {
@@ -52,6 +53,7 @@ nonisolated struct PDFPreprocessor: Sendable {
         guard !selection.pages.isEmpty else {
             throw PDFPreprocessError.pageSelectionRequired
         }
+        let annotationDocument = PDFDocument(url: sourceURL)
 
         try fileManager.createDirectory(
             at: outputURL.deletingLastPathComponent(),
@@ -95,9 +97,13 @@ nonisolated struct PDFPreprocessor: Sendable {
             }
 
             let outputBox = displayedBox(for: page, pageBox: pageBox)
+            let pdfPage = annotationDocument?.page(at: pageNumber - 1)
+            // 位图上下文按显示标记绘制，打印时需要与 Print flag 保持一致。
+            pdfPage?.annotations.forEach { $0.shouldDisplay = $0.shouldPrint }
             if grayscale,
                let grayscaleImage = try grayscaleImageIfNeeded(
                    for: page,
+                   pdfPage: pdfPage,
                    pageNumber: pageNumber,
                    pageBox: pageBox
                ) {
@@ -108,7 +114,7 @@ nonisolated struct PDFPreprocessor: Sendable {
             } else {
                 var mediaBox = outputBox
                 context.beginPage(mediaBox: &mediaBox)
-                draw(page, in: context, target: outputBox)
+                draw(page, pdfPage: pdfPage, in: context, target: outputBox)
                 context.endPage()
             }
         }
@@ -136,10 +142,11 @@ nonisolated struct PDFPreprocessor: Sendable {
 
     private func grayscaleImageIfNeeded(
         for page: CGPDFPage,
+        pdfPage: PDFPage?,
         pageNumber: Int,
         pageBox: CGRect
     ) throws -> CGImage? {
-        guard pageContainsSignificantColor(page, pageBox: pageBox) else {
+        guard pageContainsSignificantColor(page, pdfPage: pdfPage, pageBox: pageBox) else {
             return nil
         }
 
@@ -153,7 +160,7 @@ nonisolated struct PDFPreprocessor: Sendable {
         guard let context = bitmapContext(width: width, height: height, grayscale: true) else {
             throw PDFPreprocessError.cannotRasterizeGrayscalePage(pageNumber)
         }
-        draw(page, in: context, target: target, scale: scale)
+        draw(page, pdfPage: pdfPage, in: context, target: target, scale: scale)
 
         guard let image = context.makeImage() else {
             throw PDFPreprocessError.cannotRasterizeGrayscalePage(pageNumber)
@@ -161,7 +168,7 @@ nonisolated struct PDFPreprocessor: Sendable {
         return image
     }
 
-    private func pageContainsSignificantColor(_ page: CGPDFPage, pageBox: CGRect) -> Bool {
+    private func pageContainsSignificantColor(_ page: CGPDFPage, pdfPage: PDFPage?, pageBox: CGRect) -> Bool {
         let target = displayedBox(for: page, pageBox: pageBox)
         let scale = colorProbeDPI / 72
         let width = max(1, Int((target.width * scale).rounded()))
@@ -171,7 +178,7 @@ nonisolated struct PDFPreprocessor: Sendable {
               let data = context.data else {
             return true
         }
-        draw(page, in: context, target: target, scale: scale)
+        draw(page, pdfPage: pdfPage, in: context, target: target, scale: scale)
 
         let bytesPerRow = context.bytesPerRow
         let pixels = data.bindMemory(to: UInt8.self, capacity: bytesPerRow * height)
@@ -219,6 +226,7 @@ nonisolated struct PDFPreprocessor: Sendable {
 
     private func draw(
         _ page: CGPDFPage,
+        pdfPage: PDFPage?,
         in context: CGContext,
         target: CGRect,
         scale: CGFloat = 1
@@ -227,15 +235,20 @@ nonisolated struct PDFPreprocessor: Sendable {
         context.scaleBy(x: scale, y: scale)
         context.setFillColor(CGColor(gray: 1, alpha: 1))
         context.fill(target)
-        context.concatenate(
-            page.getDrawingTransform(
-                .cropBox,
-                rect: target,
-                rotate: 0,
-                preserveAspectRatio: true
+        if let pdfPage, pdfPage.annotations.contains(where: { $0.shouldPrint }) {
+            // drawPDFPage 不包含批注；PDFKit 会绘制批注并自行处理页面旋转。
+            pdfPage.draw(with: .cropBox, to: context)
+        } else {
+            context.concatenate(
+                page.getDrawingTransform(
+                    .cropBox,
+                    rect: target,
+                    rotate: 0,
+                    preserveAspectRatio: true
+                )
             )
-        )
-        context.drawPDFPage(page)
+            context.drawPDFPage(page)
+        }
         context.restoreGState()
     }
 }
