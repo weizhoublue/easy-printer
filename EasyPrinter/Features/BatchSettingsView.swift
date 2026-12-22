@@ -45,6 +45,13 @@ struct BatchPrintConfigurationView: View {
                 .padding(.vertical, 4)
             }
 
+            if let warning = model.selectedPrinterHealthWarning {
+                Label(warning, systemImage: "exclamationmark.triangle.fill")
+                    .font(.callout)
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
             GroupBox {
                 DisclosureGroup(isExpanded: $isAdvancedExpanded) {
                     VStack(alignment: .leading, spacing: 10) {

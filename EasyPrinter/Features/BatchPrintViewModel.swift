@@ -126,6 +126,19 @@ final class BatchPrintViewModel: ObservableObject {
         printers.first { $0.id == settings.printerID }
     }
 
+    var selectedPrinterHealthWarning: String? {
+        guard let selectedPrinter,
+              selectedPrinter.effectiveHealth == .unhealthy
+                || selectedPrinter.effectiveHealth == .unavailable else { return nil }
+        let issues = selectedPrinter.healthDetails.filter {
+            $0 != "队列空闲" && $0 != "队列正在处理任务"
+        }
+        let message = issues.isEmpty
+            ? selectedPrinter.effectiveHealth.displayName
+            : issues.joined(separator: " · ")
+        return "当前打印机：\(message)"
+    }
+
     var printerSummary: PrinterSummary {
         printers.reduce(into: PrinterSummary()) { result, printer in
             result.total += 1
@@ -257,11 +270,11 @@ final class BatchPrintViewModel: ObservableObject {
             switch SupportedDocumentTypes.kind(for: url) {
             case .image, .word:
                 let currentModification = Self.sourceModificationDate(for: url)
-                shouldReplace = Self.isInvalid(existing)
+                shouldReplace = existing.pageCount == 0
                     || existing.sourceModifiedAt == nil
                     || (currentModification != nil && currentModification! > existing.sourceModifiedAt!)
             case .pdf:
-                shouldReplace = Self.isInvalid(existing)
+                shouldReplace = existing.pageCount == 0
             case nil:
                 shouldReplace = false
             }
@@ -286,11 +299,6 @@ final class BatchPrintViewModel: ObservableObject {
 
     nonisolated private static func sourceModificationDate(for url: URL) -> Date? {
         (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
-    }
-
-    private static func isInvalid(_ document: PrintableDocument) -> Bool {
-        if case .invalid = document.status { return true }
-        return false
     }
 
     private func removeConvertedFile(for document: PrintableDocument) {
@@ -429,9 +437,19 @@ final class BatchPrintViewModel: ObservableObject {
     func refreshPrinters() {
         lastPrinterCheck = nil
         let previousPrinterID = settings.printerID
+        let previousNetworkStatuses = Dictionary(
+            printers.map { ($0.id, $0.networkStatus) },
+            uniquingKeysWith: { first, _ in first }
+        )
 
         do {
-            printers = try printSystem.listPrinters()
+            printers = try printSystem.listPrinters().map { printer in
+                var printer = printer
+                if let previousStatus = previousNetworkStatuses[printer.id] {
+                    printer.networkStatus = previousStatus
+                }
+                return printer
+            }
             if !printers.contains(where: { $0.id == settings.printerID }) {
                 settings.printerID = printers.first(where: { $0.isDefault && $0.state != .unavailable })?.id
                     ?? printers.first(where: { $0.state != .unavailable })?.id

@@ -187,6 +187,37 @@ final class BatchPrintViewModelTests: XCTestCase {
         }
     }
 
+    func testDroppingDocumentWithInvalidPageRangePreservesDraft() async throws {
+        let model = BatchPrintViewModel(printSystem: PrintSystemStub(), preparer: PrintPreparerStub())
+        let pdf = try makePDF(named: "invalid-range-draft.pdf")
+        model.addDroppedItems(urls: [pdf])
+        await waitUntil { !model.isScanningDroppedItems }
+        let documentID = try XCTUnwrap(model.documents.first?.id)
+        model.binding(for: documentID)?.wrappedValue.endPage = 0
+        model.binding(for: documentID)?.wrappedValue.outputOverrides = DocumentOutputOverrides(
+            colorMode: .blackAndWhite,
+            copies: 3,
+            duplexMode: .doubleSidedLongEdge,
+            paperID: "custom-paper",
+            orientation: .landscape
+        )
+        XCTAssertFalse(model.validateDocumentsForPrinting())
+        model.showHome()
+
+        model.addDroppedItems(urls: [pdf])
+        await waitUntil { !model.isScanningDroppedItems }
+
+        let document = try XCTUnwrap(model.documents.first)
+        XCTAssertEqual(model.documents.count, 1)
+        XCTAssertEqual(document.id, documentID)
+        XCTAssertEqual(document.endPage, 0)
+        XCTAssertEqual(document.outputOverrides?.copies, 3)
+        XCTAssertEqual(document.outputOverrides?.paperID, "custom-paper")
+        if case .files = model.step { } else {
+            XCTFail("Dropping an existing file should reopen its current draft")
+        }
+    }
+
     func testDroppingDirectoryImportsNestedPDFs() async throws {
         let folder = temporaryDirectory.appendingPathComponent("batch-folder", isDirectory: true)
         let nested = folder.appendingPathComponent("nested", isDirectory: true)
@@ -703,6 +734,28 @@ final class BatchPrintViewModelTests: XCTestCase {
         XCTAssertEqual(model.printerSummary, .init(total: 6, available: 2))
     }
 
+    func testUnhealthyDefaultPrinterShowsWarningAndAllowsPrintPreparation() throws {
+        let printer = SystemPrinter(
+            id: "unhealthy",
+            name: "Paused Printer",
+            isDefault: true,
+            state: .stopped,
+            papers: [],
+            health: .unhealthy,
+            healthDetails: ["打印队列已暂停"]
+        )
+        let model = BatchPrintViewModel(
+            printSystem: PrintSystemStub(printers: [printer]),
+            preparer: PrintPreparerStub()
+        )
+        model.addFiles(urls: [try makePDF(named: "unhealthy-printer.pdf")])
+
+        XCTAssertEqual(model.settings.printerID, "unhealthy")
+        XCTAssertEqual(model.selectedPrinterHealthWarning, "当前打印机：打印队列已暂停")
+        XCTAssertTrue(model.prepareForPrinting())
+        XCTAssertNil(model.bannerMessage)
+    }
+
     func testSelectingPrinterResetsPaperWithoutDisablingCustomOutput() throws {
         let first = SystemPrinter(id: "first", name: "First", isDefault: true, state: .idle, papers: [], health: .healthy)
         let second = SystemPrinter(id: "second", name: "Second", isDefault: false, state: .idle, papers: [], health: .healthy)
@@ -780,6 +833,21 @@ final class BatchPrintViewModelTests: XCTestCase {
         XCTAssertEqual(probe.deviceURIs, ["lpd://test.local/"])
         XCTAssertNotNil(model.lastPrinterCheck)
         XCTAssertFalse(model.isCheckingPrinters)
+    }
+
+    func testRefreshingPrintersPreservesNetworkReachability() async throws {
+        let model = BatchPrintViewModel(
+            printSystem: PrintSystemStub(),
+            preparer: PrintPreparerStub(),
+            connectivityProbe: PrinterConnectivityProbeStub(status: .reachable(latencyMilliseconds: 18))
+        )
+        await model.checkPrinters()
+        XCTAssertEqual(model.printerSummary.available, 1)
+
+        model.refreshPrinters()
+
+        XCTAssertEqual(model.printers.first?.networkStatus, .reachable(latencyMilliseconds: 18))
+        XCTAssertEqual(model.printerSummary.available, 1)
     }
 
     private func waitUntil(
