@@ -117,6 +117,30 @@ final class MacPrintSystemTests: XCTestCase {
         XCTAssertEqual(identifier?.takeUnretainedValue() as String?, paper.id)
     }
 
+    func testColorPrintJobStoresRecognizedColorModelWithoutSubmitting() throws {
+        let printSystem = MacPrintSystem()
+        let printers = try printSystem.listPrinters()
+
+        for printer in printers where printer.state != .unavailable {
+            let settings = BatchPrintSettings(printerID: printer.id, colorMode: .color)
+            do {
+                let job = try printSystem.makePrintJob(settings: settings)
+                var colorModel: Unmanaged<CFTypeRef>?
+                XCTAssertEqual(
+                    PMPrintSettingsGetValue(job.printSettings, "ColorModel" as CFString, &colorModel),
+                    noErr
+                )
+                let value = try XCTUnwrap(colorModel?.takeUnretainedValue() as? String)
+                XCTAssertFalse(["gray", "grey", "monochrome", "blackandwhite"].contains(value.lowercased()))
+                return
+            } catch PrintSystemError.colorModeUnavailable {
+                continue
+            }
+        }
+
+        throw XCTSkip("No installed printer exposes a recognized color ColorModel choice")
+    }
+
     func testAdvancedOptionsCanBeReadFromInstalledPrinter() throws {
         let printSystem = MacPrintSystem()
         let printers = try printSystem.listPrinters()

@@ -43,6 +43,61 @@ final class PrinterAdvancedOptionsTests: XCTestCase {
         XCTAssertFalse(options.contains { $0.keyword == "OptionTray" })
     }
 
+    func testColorChoiceUsesExplicitDriverColorValue() {
+        let ppd = """
+        *OpenUI *ColorModel/Color Mode: PickOne
+        *DefaultColorModel: Gray
+        *ColorModel Gray/Grayscale: ""
+        *ColorModel RGB/Color: ""
+        *CloseUI: *ColorModel
+        """
+
+        XCTAssertEqual(PrinterAdvancedOptionParser.colorChoice(in: ppd)?.value, "RGB")
+        XCTAssertFalse(PrinterAdvancedOptionParser.parse(ppd).contains { $0.keyword == "ColorModel" })
+    }
+
+    func testColorChoiceAcceptsSingleColorValue() {
+        let ppd = """
+        *OpenUI *ColorModel/Color Mode: PickOne
+        *DefaultColorModel: Color
+        *ColorModel Color/Color: ""
+        *CloseUI: *ColorModel
+        """
+
+        XCTAssertEqual(PrinterAdvancedOptionParser.colorChoice(in: ppd)?.value, "Color")
+    }
+
+    func testColorChoiceRequiresColorModelOption() {
+        let ppd = """
+        *OpenUI *HPColorMode/Color Mode: PickOne
+        *DefaultHPColorMode: Color
+        *HPColorMode Color/Color: ""
+        *CloseUI: *HPColorMode
+        """
+
+        XCTAssertNil(PrinterAdvancedOptionParser.colorChoice(in: ppd))
+    }
+
+    func testColorChoiceRejectsMonochromeAndUnknownValues() {
+        let monochrome = """
+        *OpenUI *ColorModel/Color Mode: PickOne
+        *DefaultColorModel: Gray
+        *ColorModel Gray/Grayscale: ""
+        *ColorModel Monochrome/Black Only: ""
+        *CloseUI: *ColorModel
+        """
+        let unknown = """
+        *OpenUI *ColorModel/Color Mode: PickOne
+        *DefaultColorModel: VendorDefault
+        *ColorModel VendorDefault/Vendor Default: ""
+        *ColorModel VendorInk/Vendor Ink: ""
+        *CloseUI: *ColorModel
+        """
+
+        XCTAssertNil(PrinterAdvancedOptionParser.colorChoice(in: monochrome))
+        XCTAssertNil(PrinterAdvancedOptionParser.colorChoice(in: unknown))
+    }
+
     func testPPDParserFallsBackToFirstChoiceWhenDefaultIsMissing() {
         let ppd = """
         *OpenUI *MediaType/Paper Type: PickOne

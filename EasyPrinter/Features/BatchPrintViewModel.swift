@@ -521,6 +521,19 @@ final class BatchPrintViewModel: ObservableObject {
         }
     }
 
+    nonisolated private static func supportedAdvancedValues(
+        _ selected: [String: String],
+        options: [PrinterAdvancedOption]
+    ) -> [String: String] {
+        let supportedValues = Dictionary(
+            options.map { ($0.keyword, Set($0.choices.map(\.value))) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        return selected.filter { option in
+            supportedValues[option.key]?.contains(option.value) == true
+        }
+    }
+
     private func loadAdvancedOptions() {
         guard !settings.printerID.isEmpty else {
             advancedOptions = []
@@ -531,14 +544,13 @@ final class BatchPrintViewModel: ObservableObject {
         do {
             let options = try printSystem.advancedOptions(for: settings.printerID)
             advancedOptions = options
-            let supportedKeywords = Set(options.map(\.keyword))
-            settings.advancedOptions = settings.advancedOptions.filter {
-                supportedKeywords.contains($0.key)
-            }
+            settings.advancedOptions = Self.supportedAdvancedValues(
+                settings.advancedOptions,
+                options: options
+            )
             advancedOptionsError = nil
         } catch {
             advancedOptions = []
-            settings.advancedOptions.removeAll()
             advancedOptionsError = error.localizedDescription
         }
     }
@@ -638,6 +650,17 @@ final class BatchPrintViewModel: ObservableObject {
             return nil
         }
         guard !failedIDs.isEmpty else { return }
+        guard let batchIndex = batches.firstIndex(where: { $0.id == targetID }) else { return }
+        do {
+            let options = try printSystem.advancedOptions(for: batch.settings.printerID)
+            batches[batchIndex].settings.advancedOptions = Self.supportedAdvancedValues(
+                batch.settings.advancedOptions,
+                options: options
+            )
+        } catch {
+            bannerMessage = "无法刷新高级打印机选项：\(error.localizedDescription)"
+            return
+        }
         for id in failedIDs {
             updateDocument(batchID: targetID, documentID: id) { document in
                 document.status = .waiting
@@ -648,6 +671,69 @@ final class BatchPrintViewModel: ObservableObject {
             }
         }
         beginSubmission(batchID: targetID, documentIDs: failedIDs)
+    }
+
+    func reprintBatch(batchID: UUID) {
+        guard !isPrinting,
+              let batch = batches.first(where: { $0.id == batchID }) else { return }
+
+        let fileManager = FileManager.default
+        let missingDocuments = batch.documents.filter { document in
+            !fileManager.fileExists(atPath: document.url.path)
+                || (document.convertedPDFURL.map {
+                    !fileManager.fileExists(atPath: $0.path)
+                } ?? false)
+        }
+        guard missingDocuments.isEmpty else {
+            let names = missingDocuments.map(\.fileName).joined(separator: "、")
+            bannerMessage = "无法重新打印，以下文件不存在或已移动：\(names)。请重新添加文件。"
+            return
+        }
+
+        var reprintSettings = batch.settings
+        do {
+            let options = try printSystem.advancedOptions(for: reprintSettings.printerID)
+            reprintSettings.advancedOptions = Self.supportedAdvancedValues(
+                reprintSettings.advancedOptions,
+                options: options
+            )
+        } catch {
+            bannerMessage = "无法刷新高级打印机选项：\(error.localizedDescription)"
+            return
+        }
+
+        var documents = batch.documents.map { document in
+            var document = document
+            document.status = .waiting
+            document.trackingName = nil
+            document.jobID = nil
+            document.queueState = nil
+            document.trackingStartedAt = nil
+            return document
+        }
+        var convertedCopies: [URL] = []
+        do {
+            for index in documents.indices {
+                guard let sourceURL = documents[index].convertedPDFURL else { continue }
+                let copyURL = sourceURL.deletingLastPathComponent()
+                    .appendingPathComponent("\(UUID().uuidString)-\(sourceURL.lastPathComponent)")
+                try fileManager.copyItem(at: sourceURL, to: copyURL)
+                convertedCopies.append(copyURL)
+                documents[index].convertedPDFURL = copyURL
+            }
+        } catch {
+            convertedCopies.forEach { try? fileManager.removeItem(at: $0) }
+            bannerMessage = "无法准备重新打印：\(error.localizedDescription)"
+            return
+        }
+
+        let reprint = PrintBatch(
+            printerName: batch.printerName,
+            settings: reprintSettings,
+            documents: documents
+        )
+        batches.insert(reprint, at: 0)
+        beginSubmission(batchID: reprint.id, documentIDs: documents.map(\.id))
     }
 
     func resumeDraft() {
@@ -668,6 +754,14 @@ final class BatchPrintViewModel: ObservableObject {
             batch.documents.forEach { removeConvertedFile(for: $0) }
         }
         batches.removeAll { $0.id == id }
+        persistHistory()
+        updateMonitoring()
+    }
+
+    func clearBatchHistory() {
+        guard activeBatchID == nil else { return }
+        batches.flatMap(\.documents).forEach { removeConvertedFile(for: $0) }
+        batches.removeAll()
         persistHistory()
         updateMonitoring()
     }

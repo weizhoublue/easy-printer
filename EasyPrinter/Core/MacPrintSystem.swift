@@ -13,6 +13,7 @@ enum PrintSystemError: Error, LocalizedError {
     case operationFailed(String, status: OSStatus)
     case printerNotFound(String)
     case paperNotFound(String)
+    case colorModeUnavailable(String)
 
     var errorDescription: String? {
         switch self {
@@ -22,6 +23,8 @@ enum PrintSystemError: Error, LocalizedError {
             return "找不到打印机“\(printer)”，请刷新打印机列表。"
         case .paperNotFound(let paper):
             return "当前打印机不支持所选纸张“\(paper)”。"
+        case .colorModeUnavailable(let printer):
+            return "无法从打印机“\(printer)”的驱动中识别彩色选项，已停止提交。可改用黑白模式或检查驱动配置。"
         }
     }
 }
@@ -64,6 +67,8 @@ private struct CUPSDestination {
 }
 
 nonisolated final class MacPrintSystem: PrintSystem {
+    private static let ppdReadLock = NSLock()
+
     func listPrinters() throws -> [SystemPrinter] {
         cupsDestinations().map { destination in
             let displayName = NSPrinter(name: destination.id)?.name ?? destination.id
@@ -123,25 +128,7 @@ nonisolated final class MacPrintSystem: PrintSystem {
         }
         defer { PMRelease(UnsafeRawPointer(printer)) }
 
-        var urlRef: Unmanaged<CFURL>?
-        try check(
-            PMPrinterCopyDescriptionURL(printer, kPMPPDDescriptionType as CFString, &urlRef),
-            "读取打印机描述文件"
-        )
-        guard let url = urlRef?.takeRetainedValue() as URL? else { return [] }
-
-        defer {
-            let temporaryPath = FileManager.default.temporaryDirectory.standardizedFileURL.path
-            if url.standardizedFileURL.path.hasPrefix(temporaryPath) {
-                try? FileManager.default.removeItem(at: url)
-            }
-        }
-
-        let data = try Data(contentsOf: url)
-        guard let text = String(data: data, encoding: .utf8)
-                ?? String(data: data, encoding: .isoLatin1) else {
-            return []
-        }
+        guard let text = try ppdText(for: printer) else { return [] }
         return PrinterAdvancedOptionParser.parse(text)
     }
 
@@ -193,12 +180,28 @@ nonisolated final class MacPrintSystem: PrintSystem {
                 "设置高级选项 \(key)"
             )
         }
-        if settings.colorMode == .blackAndWhite {
+        switch settings.colorMode {
+        case .blackAndWhite:
             try check(
                 PMPrintSettingsSetValue(printSettings, "ColorModel" as CFString, "Gray" as CFString, false),
                 "设置黑白打印"
             )
+        case .color:
+            guard let ppd = try ppdText(for: printer),
+                  let colorChoice = PrinterAdvancedOptionParser.colorChoice(in: ppd) else {
+                throw PrintSystemError.colorModeUnavailable(settings.printerID)
+            }
+            try check(
+                PMPrintSettingsSetValue(
+                    printSettings,
+                    "ColorModel" as CFString,
+                    colorChoice.value as CFString,
+                    false
+                ),
+                "设置彩色打印"
+            )
         }
+
         try check(
             PMPrintSettingsSetValue(
                 printSettings,
@@ -268,6 +271,29 @@ nonisolated final class MacPrintSystem: PrintSystem {
             throw PrintSystemError.operationFailed("创建打印会话", status: -1)
         }
         return session
+    }
+
+    private func ppdText(for printer: PMPrinter) throws -> String? {
+        Self.ppdReadLock.lock()
+        defer { Self.ppdReadLock.unlock() }
+
+        var urlRef: Unmanaged<CFURL>?
+        try check(
+            PMPrinterCopyDescriptionURL(printer, kPMPPDDescriptionType as CFString, &urlRef),
+            "读取打印机描述文件"
+        )
+        guard let url = urlRef?.takeRetainedValue() as URL? else { return nil }
+
+        defer {
+            let temporaryPath = FileManager.default.temporaryDirectory.standardizedFileURL.path
+            if url.standardizedFileURL.path.hasPrefix(temporaryPath) {
+                try? FileManager.default.removeItem(at: url)
+            }
+        }
+
+        let data = try Data(contentsOf: url)
+        return String(data: data, encoding: .utf8)
+            ?? String(data: data, encoding: .isoLatin1)
     }
 
     private func cupsDestinations() -> [CUPSDestination] {

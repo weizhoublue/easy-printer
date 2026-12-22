@@ -45,6 +45,51 @@ final class BatchPrintViewModelTests: XCTestCase {
         XCTAssertEqual(printSystem.submittedFileNames, ["first.pdf", "last.pdf", "failure.pdf"])
     }
 
+    func testRetryFiltersAdvancedOptionsWithCurrentDriverOptions() async throws {
+        let printSystem = PrintSystemStub(advancedOptions: [
+            makeAdvancedOption(keyword: "InputSlot", values: ["1Tray", "2Tray"])
+        ])
+        printSystem.failingFileName = "retry.pdf"
+        let model = BatchPrintViewModel(printSystem: printSystem, preparer: PrintPreparerStub())
+        model.settings.advancedOptions = ["InputSlot": "2Tray"]
+        model.addFiles(urls: [try makePDF(named: "retry.pdf")])
+        model.startPrinting()
+        await waitUntil { !model.isPrinting }
+
+        printSystem.failingFileName = nil
+        printSystem.advancedOptions = [
+            makeAdvancedOption(keyword: "MediaType", values: ["Plain"])
+        ]
+        model.retryFailedDocuments()
+        await waitUntil { !model.isPrinting }
+
+        XCTAssertEqual(printSystem.submittedFileNames, ["retry.pdf"])
+        XCTAssertEqual(printSystem.submittedSettings.map(\.advancedOptions), [[:]])
+        XCTAssertEqual(model.batches.first?.settings.advancedOptions, [:])
+    }
+
+    func testRetryPreservesFailedDocumentAndSettingsWhenAdvancedOptionsCannotBeRead() async throws {
+        let printSystem = PrintSystemStub(advancedOptions: [
+            makeAdvancedOption(keyword: "InputSlot", values: ["1Tray", "2Tray"])
+        ])
+        printSystem.failingFileName = "retry.pdf"
+        let model = BatchPrintViewModel(printSystem: printSystem, preparer: PrintPreparerStub())
+        model.settings.advancedOptions = ["InputSlot": "2Tray"]
+        model.addFiles(urls: [try makePDF(named: "retry.pdf")])
+        model.startPrinting()
+        await waitUntil { !model.isPrinting }
+
+        printSystem.failingFileName = nil
+        printSystem.advancedOptionsReadError = PrintSystemError.operationFailed("读取 PPD", status: -1)
+        model.retryFailedDocuments()
+
+        XCTAssertFalse(model.isPrinting)
+        XCTAssertTrue(printSystem.submittedFileNames.isEmpty)
+        XCTAssertEqual(model.batches.first?.settings.advancedOptions, ["InputSlot": "2Tray"])
+        XCTAssertEqual(model.batches.first?.documents.first?.status, .failed("模拟提交失败（系统错误码 -1）。"))
+        XCTAssertEqual(model.bannerMessage?.hasPrefix("无法刷新高级打印机选项"), true)
+    }
+
     func testDraftCanBeEditedWhilePreviousBatchIsSubmitting() async throws {
         let model = BatchPrintViewModel(
             printSystem: PrintSystemStub(),
@@ -499,6 +544,125 @@ final class BatchPrintViewModelTests: XCTestCase {
         XCTAssertEqual(printSystem.submittedFileNames.count, submissionCount)
     }
 
+    func testReprintCreatesNewBatchWithOriginalRangesAndOutputSettings() async throws {
+        let printSystem = PrintSystemStub(advancedOptions: [
+            makeAdvancedOption(keyword: "InputSlot", values: ["1Tray", "2Tray"])
+        ])
+        let preparer = PrintPreparerStub()
+        let model = BatchPrintViewModel(printSystem: printSystem, preparer: preparer)
+        model.settings = BatchPrintSettings(
+            printerID: "test-printer",
+            colorMode: .blackAndWhite,
+            copies: 2,
+            duplexMode: .doubleSidedLongEdge,
+            paperID: "iso-a4",
+            orientation: .automatic,
+            advancedOptions: ["InputSlot": "2Tray"]
+        )
+        let expectedSettings = model.settings
+        model.addFiles(urls: [try makePDF(named: "reprint.pdf", pageCount: 2)])
+        let documentID = try XCTUnwrap(model.documents.first?.id)
+        model.binding(for: documentID)?.wrappedValue.startPage = 2
+        model.binding(for: documentID)?.wrappedValue.endPage = 2
+        model.binding(for: documentID)?.wrappedValue.outputOverrides = DocumentOutputOverrides(
+            colorMode: .color,
+            copies: 3,
+            duplexMode: .singleSided,
+            paperID: "iso-a4",
+            orientation: .landscape
+        )
+        model.startPrinting()
+        await waitUntil { !model.isPrinting }
+        let originalID = try XCTUnwrap(model.batches.first?.id)
+        let originalTrackingName = try XCTUnwrap(model.batches.first?.documents.first?.trackingName)
+
+        model.reprintBatch(batchID: originalID)
+        await waitUntil { !model.isPrinting }
+
+        XCTAssertEqual(model.batches.count, 2)
+        let reprint = try XCTUnwrap(model.batches.first)
+        let original = try XCTUnwrap(model.batches.first { $0.id == originalID })
+        XCTAssertNotEqual(reprint.id, originalID)
+        XCTAssertEqual(reprint.settings, expectedSettings)
+        XCTAssertEqual(reprint.documents.first?.startPage, 2)
+        XCTAssertEqual(reprint.documents.first?.endPage, 2)
+        XCTAssertEqual(reprint.documents.first?.outputOverrides, original.documents.first?.outputOverrides)
+        XCTAssertEqual(reprint.documents.first?.status, .submitted)
+        XCTAssertEqual(original.documents.first?.status, .submitted)
+        XCTAssertEqual(original.documents.first?.trackingName, originalTrackingName)
+        XCTAssertNotEqual(reprint.documents.first?.trackingName, originalTrackingName)
+        XCTAssertEqual(printSystem.submittedFileNames, ["reprint.pdf", "reprint.pdf"])
+        XCTAssertEqual(preparer.grayscaleValues, [false, false])
+    }
+
+    func testReprintMissingSourceDoesNotCreateBatchOrSubmit() async throws {
+        let printSystem = PrintSystemStub()
+        let model = BatchPrintViewModel(printSystem: printSystem, preparer: PrintPreparerStub())
+        let sourceURL = try makePDF(named: "missing-reprint.pdf")
+        model.addFiles(urls: [sourceURL])
+        model.startPrinting()
+        await waitUntil { !model.isPrinting }
+        let originalID = try XCTUnwrap(model.batches.first?.id)
+        try FileManager.default.removeItem(at: sourceURL)
+        let submissionCount = printSystem.submittedFileNames.count
+
+        model.reprintBatch(batchID: originalID)
+
+        XCTAssertFalse(model.isPrinting)
+        XCTAssertEqual(model.batches.count, 1)
+        XCTAssertEqual(printSystem.submittedFileNames.count, submissionCount)
+        XCTAssertEqual(model.bannerMessage, "无法重新打印，以下文件不存在或已移动：missing-reprint.pdf。请重新添加文件。")
+    }
+
+    func testReprintCopiesConvertedPDFSoDeletingOldBatchKeepsNewSource() async throws {
+        let originalURL = temporaryDirectory.appendingPathComponent("reprint.docx")
+        let convertedURL = temporaryDirectory.appendingPathComponent("old-reprint.pdf")
+        try Data("original".utf8).write(to: originalURL)
+        try Data("converted".utf8).write(to: convertedURL)
+        let document = PrintableDocument(
+            url: originalURL,
+            pageCount: 1,
+            startPage: 1,
+            endPage: 1,
+            status: .submitted,
+            trackingName: "old-tracking",
+            jobID: 7,
+            queueState: .completed,
+            trackingStartedAt: Date(),
+            convertedPDFURL: convertedURL
+        )
+        let originalID = UUID()
+        let store = BatchHistoryStore(fileURL: temporaryDirectory.appendingPathComponent("reprint.json"))
+        try store.save([
+            PrintBatch(
+                id: originalID,
+                printerName: "Test Printer",
+                settings: BatchPrintSettings(printerID: "test-printer"),
+                documents: [document]
+            )
+        ])
+        let printSystem = PrintSystemStub()
+        let model = BatchPrintViewModel(
+            printSystem: printSystem,
+            preparer: PrintPreparerStub(),
+            historyStore: store
+        )
+
+        model.reprintBatch(batchID: originalID)
+        await waitUntil { !model.isPrinting }
+
+        let newConvertedURL = try XCTUnwrap(model.batches.first?.documents.first?.convertedPDFURL)
+        XCTAssertNotEqual(newConvertedURL, convertedURL)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: convertedURL.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: newConvertedURL.path))
+
+        model.deleteBatch(id: originalID)
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: convertedURL.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: newConvertedURL.path))
+        XCTAssertEqual(printSystem.submittedFileNames, ["reprint.docx"])
+    }
+
     func testQueueTrackingStoresJobIDAndTerminalState() async throws {
         let tracker = PrintJobTrackerStub(state: .completed, jobID: 42)
         let model = BatchPrintViewModel(
@@ -571,6 +735,42 @@ final class BatchPrintViewModelTests: XCTestCase {
             historyStore: store
         )
         XCTAssertTrue(afterDeletion.batches.isEmpty)
+    }
+
+    func testClearBatchHistoryPersistsAndOnlyDeletesConvertedFiles() throws {
+        let originalURL = temporaryDirectory.appendingPathComponent("original.docx")
+        let convertedURL = temporaryDirectory.appendingPathComponent("converted.pdf")
+        try Data("original".utf8).write(to: originalURL)
+        try Data("converted".utf8).write(to: convertedURL)
+        let store = BatchHistoryStore(fileURL: temporaryDirectory.appendingPathComponent("clear-history.json"))
+        try store.save([
+            PrintBatch(
+                printerName: "Test Printer",
+                settings: BatchPrintSettings(printerID: "test-printer"),
+                documents: [
+                    PrintableDocument(
+                        url: originalURL,
+                        pageCount: 1,
+                        startPage: 1,
+                        endPage: 1,
+                        status: .submitted,
+                        convertedPDFURL: convertedURL
+                    )
+                ]
+            )
+        ])
+        let model = BatchPrintViewModel(
+            printSystem: PrintSystemStub(),
+            preparer: PrintPreparerStub(),
+            historyStore: store
+        )
+
+        model.clearBatchHistory()
+
+        XCTAssertTrue(model.batches.isEmpty)
+        XCTAssertTrue(try store.load().isEmpty)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: originalURL.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: convertedURL.path))
     }
 
     func testHistoryPrunesBatchesOlderThanRetentionWindow() throws {
@@ -815,6 +1015,26 @@ final class BatchPrintViewModelTests: XCTestCase {
         model.refreshPrinters()
 
         XCTAssertEqual(model.settings.advancedOptions, ["InputSlot": "2Tray"])
+
+        model.settings.advancedOptions = ["InputSlot": "MissingTray", "Unknown": "value"]
+        model.refreshPrinters()
+
+        XCTAssertTrue(model.settings.advancedOptions.isEmpty)
+    }
+
+    func testAdvancedOptionsReadFailurePreservesCurrentSelection() {
+        let printSystem = PrintSystemStub(advancedOptions: [
+            makeAdvancedOption(keyword: "InputSlot", values: ["1Tray", "2Tray"])
+        ])
+        let model = BatchPrintViewModel(printSystem: printSystem, preparer: PrintPreparerStub())
+        model.settings.advancedOptions = ["InputSlot": "2Tray"]
+        printSystem.advancedOptionsReadError = PrintSystemError.operationFailed("读取 PPD", status: -1)
+
+        model.refreshPrinters()
+
+        XCTAssertEqual(model.settings.advancedOptions, ["InputSlot": "2Tray"])
+        XCTAssertTrue(model.advancedOptions.isEmpty)
+        XCTAssertNotNil(model.advancedOptionsError)
     }
 
     func testCheckingPrintersUpdatesNetworkReachability() async throws {
@@ -848,6 +1068,16 @@ final class BatchPrintViewModelTests: XCTestCase {
 
         XCTAssertEqual(model.printers.first?.networkStatus, .reachable(latencyMilliseconds: 18))
         XCTAssertEqual(model.printerSummary.available, 1)
+    }
+
+    private func makeAdvancedOption(keyword: String, values: [String]) -> PrinterAdvancedOption {
+        PrinterAdvancedOption(
+            keyword: keyword,
+            title: keyword,
+            group: "General",
+            choices: values.map { PrinterAdvancedChoice(value: $0, title: $0) },
+            defaultValue: values.first
+        )
     }
 
     private func waitUntil(
@@ -945,7 +1175,8 @@ nonisolated private final class PrinterConnectivityProbeStub: PrinterConnectivit
 nonisolated private final class PrintSystemStub: PrintSystem, @unchecked Sendable {
     private let lock = NSLock()
     private let printerList: [SystemPrinter]
-    private let advancedOptionList: [PrinterAdvancedOption]
+    private var driverAdvancedOptions: [PrinterAdvancedOption]
+    private var driverAdvancedOptionsError: Error?
     private var submittedNames: [String] = []
     private var recordedSettings: [BatchPrintSettings] = []
     private var trackingNames: [String] = []
@@ -967,7 +1198,33 @@ nonisolated private final class PrintSystemStub: PrintSystem, @unchecked Sendabl
                 deviceURI: "lpd://test.local/"
             )
         ]
-        advancedOptionList = advancedOptions
+        driverAdvancedOptions = advancedOptions
+    }
+
+    var advancedOptions: [PrinterAdvancedOption] {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return driverAdvancedOptions
+        }
+        set {
+            lock.lock()
+            driverAdvancedOptions = newValue
+            lock.unlock()
+        }
+    }
+
+    var advancedOptionsReadError: Error? {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return driverAdvancedOptionsError
+        }
+        set {
+            lock.lock()
+            driverAdvancedOptionsError = newValue
+            lock.unlock()
+        }
     }
 
     var failingFileName: String? {
@@ -988,7 +1245,12 @@ nonisolated private final class PrintSystemStub: PrintSystem, @unchecked Sendabl
     }
 
     func advancedOptions(for printerID: String) throws -> [PrinterAdvancedOption] {
-        advancedOptionList
+        lock.lock()
+        defer { lock.unlock() }
+        if let driverAdvancedOptionsError {
+            throw driverAdvancedOptionsError
+        }
+        return driverAdvancedOptions
     }
 
     func submitPDF(at url: URL, settings: BatchPrintSettings, trackingName: String) throws {

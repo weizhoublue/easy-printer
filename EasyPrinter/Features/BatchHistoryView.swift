@@ -5,6 +5,7 @@ struct BatchHistoryView: View {
     @ObservedObject var model: BatchPrintViewModel
     @Binding var isFileImporterPresented: Bool
     @State private var batchPendingDeletion: PrintBatch?
+    @State private var isClearHistoryConfirmationPresented = false
     @State private var isPrinterOverviewExpanded = false
     @State private var isDropTargeted = false
 
@@ -16,9 +17,18 @@ struct BatchHistoryView: View {
 
             PrinterOverviewSummary(model: model, isExpanded: $isPrinterOverviewExpanded)
 
-            Text("历史打印任务")
-                .font(.title3.bold())
-                .foregroundStyle(.primary)
+            HStack {
+                Text("历史打印任务")
+                    .font(.title3.bold())
+                    .foregroundStyle(.primary)
+                Spacer()
+                Button("清空历史任务", role: .destructive) {
+                    isClearHistoryConfirmationPresented = true
+                }
+                .buttonStyle(.borderless)
+                .disabled(model.batches.isEmpty || model.isPrinting)
+                .help("删除全部历史记录并停止队列追踪；不取消已提交任务，不删除原始文件")
+            }
 
             if !model.documents.isEmpty {
                 HStack(spacing: 10) {
@@ -103,6 +113,14 @@ struct BatchHistoryView: View {
                 Text("仅从 Easy Printer 停止追踪并删除这条历史记录，不会取消已提交的打印任务。")
             }
         )
+        .alert("清空全部历史任务？", isPresented: $isClearHistoryConfirmationPresented) {
+            Button("取消", role: .cancel) {}
+            Button("清空历史任务", role: .destructive) {
+                model.clearBatchHistory()
+            }
+        } message: {
+            Text("仅从 Easy Printer 删除全部历史记录并停止队列追踪，不会取消已提交的打印任务，也不会删除原始文件。")
+        }
     }
 }
 
@@ -199,6 +217,9 @@ private struct BatchHistoryCard: View {
                             .disabled(model.isPrinting)
                     }
                     Spacer()
+                    Button("重新打印") { model.reprintBatch(batchID: batch.id) }
+                        .disabled(model.isPrinting)
+                        .help("检查原文件后，使用原页码和打印设置创建一个新批次")
                 }
             }
         }

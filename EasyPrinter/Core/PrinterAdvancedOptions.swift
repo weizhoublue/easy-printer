@@ -42,12 +42,39 @@ nonisolated enum PrinterAdvancedOptionParser {
     ]
 
     static func parse(_ ppd: String) -> [PrinterAdvancedOption] {
+        parse(ppd, excludedKeywords: excludedKeywords)
+    }
+
+    static func colorChoice(in ppd: String) -> PrinterAdvancedChoice? {
+        let preferredValues = [
+            "RGB", "sRGB", "Color", "ColorRGB", "DeviceRGB",
+            "CMYK", "DeviceCMYK", "CMY", "FullColor", "Auto", "Automatic"
+        ]
+        let choices = parse(ppd, excludedKeywords: [])
+            .first(where: { $0.keyword == "ColorModel" })?.choices ?? []
+
+        for value in preferredValues {
+            if let choice = choices.first(where: {
+                $0.value.caseInsensitiveCompare(value) == .orderedSame
+            }) {
+                return choice
+            }
+        }
+        return nil
+    }
+
+    private static func parse(
+        _ ppd: String,
+        excludedKeywords: Set<String>
+    ) -> [PrinterAdvancedOption] {
         var options: [PrinterAdvancedOption] = []
         var currentGroup: String?
         var builder: OptionBuilder?
 
         func finishCurrentOption() {
-            guard let completed = builder, completed.choices.count >= 2 else {
+            guard let completed = builder,
+                  completed.choices.count >= 2
+                    || (completed.keyword == "ColorModel" && !completed.choices.isEmpty) else {
                 builder = nil
                 return
             }
@@ -90,7 +117,11 @@ nonisolated enum PrinterAdvancedOptionParser {
                 let namePart = value[value.index(after: value.startIndex)..<colon]
                 let name = splitName(String(namePart))
                 guard !name.name.isEmpty,
-                      !isExcluded(keyword: name.name, group: currentGroup) else { continue }
+                      !isExcluded(
+                        keyword: name.name,
+                        group: currentGroup,
+                        excludedKeywords: excludedKeywords
+                      ) else { continue }
 
                 builder = OptionBuilder(
                     keyword: name.name,
@@ -147,7 +178,11 @@ nonisolated enum PrinterAdvancedOptionParser {
         return options
     }
 
-    private static func isExcluded(keyword: String, group: String?) -> Bool {
+    private static func isExcluded(
+        keyword: String,
+        group: String?,
+        excludedKeywords: Set<String>
+    ) -> Bool {
         if excludedKeywords.contains(keyword) {
             return true
         }
