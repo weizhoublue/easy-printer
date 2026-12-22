@@ -4,7 +4,6 @@ import UniformTypeIdentifiers
 struct ContentView: View {
     @StateObject private var model = BatchPrintViewModel()
     @State private var isFileImporterPresented = false
-    @State private var isPrintConfirmationPresented = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -15,8 +14,7 @@ struct ContentView: View {
                 case .files:
                     BatchFilesView(
                         model: model,
-                        isFileImporterPresented: $isFileImporterPresented,
-                        isPrintConfirmationPresented: $isPrintConfirmationPresented
+                        isFileImporterPresented: $isFileImporterPresented
                     )
                 }
             }
@@ -42,17 +40,6 @@ struct ContentView: View {
                 model.addDroppedItems(urls: urls)
             }
         }
-        .alert(
-            "确认批量打印",
-            isPresented: $isPrintConfirmationPresented,
-            actions: {
-                Button("取消", role: .cancel) { }
-                Button("开始打印") { model.startPrinting() }
-            },
-            message: {
-                Text("将按列表顺序把 \(model.documents.count) 份文件提交到“\(model.selectedPrinter?.name ?? "所选打印机")”。每份文件使用各自的输出设置，提交完当前文件的全部份数后再提交下一份；任务提交后不代表已实际出纸。")
-            }
-        )
         .alert(
             "提示",
             isPresented: Binding(

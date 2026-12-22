@@ -278,8 +278,21 @@ private struct PrinterPickerOption: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(optionTitle)
-                .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 12) {
+                Text("\(printer.name)\(printer.isDefault ? "（默认）" : "")")
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 8)
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(statusColor)
+                        .frame(width: 7, height: 7)
+                        .accessibilityHidden(true)
+                    Text(statusText)
+                        .foregroundStyle(statusColor)
+                }
+                .font(.caption)
+                .fixedSize()
+            }
 
             if !printer.healthIssues.isEmpty {
                 Text(printer.healthIssues.joined(separator: " · "))
@@ -291,10 +304,21 @@ private struct PrinterPickerOption: View {
         .help(printer.healthIssues.joined(separator: "\n"))
     }
 
-    private var optionTitle: String {
-        let defaultSuffix = printer.isDefault ? "（默认）" : ""
-        let availability = printer.isSelectionDisabled ? "不可用" : "可用"
-        return "\(printer.name)\(defaultSuffix) · \(availability)"
+    private var statusText: String {
+        switch printer.effectiveHealth {
+        case .healthy: return "可用"
+        case .warning: return "需注意"
+        case .unhealthy, .unavailable: return "不可用"
+        case .unknown: return "状态未知"
+        }
+    }
+
+    private var statusColor: Color {
+        switch printer.effectiveHealth {
+        case .healthy: return .green
+        case .warning, .unknown: return .orange
+        case .unhealthy, .unavailable: return .red
+        }
     }
 }
 

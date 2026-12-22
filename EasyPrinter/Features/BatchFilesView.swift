@@ -4,7 +4,6 @@ import UniformTypeIdentifiers
 struct BatchFilesView: View {
     @ObservedObject var model: BatchPrintViewModel
     @Binding var isFileImporterPresented: Bool
-    @Binding var isPrintConfirmationPresented: Bool
     @State private var isDropTargeted = false
 
     var body: some View {
@@ -72,11 +71,7 @@ struct BatchFilesView: View {
                 .help("返回首页；已添加的文件会保留为草稿")
 
                 Spacer()
-                Button("开始打印") {
-                    if model.prepareForPrinting() {
-                        isPrintConfirmationPresented = true
-                    }
-                }
+                Button("开始打印") { model.startPrinting() }
                 .buttonStyle(.borderedProminent)
                 .disabled(
                     model.documents.isEmpty
@@ -453,8 +448,7 @@ struct StepHeader: View {
 #Preview("Print Setup Sections") {
     BatchFilesView(
         model: BatchPrintViewModel(printSystem: MacPrintSystem(), preparer: nil),
-        isFileImporterPresented: .constant(false),
-        isPrintConfirmationPresented: .constant(false)
+        isFileImporterPresented: .constant(false)
     )
     .frame(width: 760, height: 900)
 }
