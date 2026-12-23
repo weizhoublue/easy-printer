@@ -55,6 +55,32 @@ final class EasyPrinterUITests: XCTestCase {
     }
 
     @MainActor
+    func testWordBackendStatusAreasOpenVersionDetails() {
+        let app = launchApp()
+
+        for identifier in ["LibreOfficeStatusButton", "WordCraftStatusButton"] {
+            let button = app.buttons[identifier]
+            XCTAssertTrue(button.waitForExistence(timeout: 5))
+
+            button.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.5)).click()
+
+            XCTAssertTrue(app.staticTexts["本机版本"].waitForExistence(timeout: 2))
+            XCTAssertTrue(app.staticTexts["WordBackendInstalledVersion"].exists)
+            XCTAssertTrue(app.staticTexts["在线最新版本"].exists)
+
+            let comparison = app.descendants(matching: .any)
+                .matching(identifier: "WordBackendVersionComparison")
+                .firstMatch
+            if !comparison.waitForExistence(timeout: 20) {
+                XCTAssertTrue(app.staticTexts["WordBackendVersionError"].waitForExistence(timeout: 1))
+            }
+
+            app.buttons["关闭"].firstMatch.click()
+            XCTAssertTrue(button.waitForExistence(timeout: 2))
+        }
+    }
+
+    @MainActor
     func testVersionAndBuildNumberAreVisible() {
         let app = launchApp()
 

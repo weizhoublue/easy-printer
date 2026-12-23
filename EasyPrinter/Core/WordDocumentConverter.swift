@@ -45,6 +45,14 @@ nonisolated struct WordDocumentConverter: Sendable {
         defaultLibreOfficeExecutableURL?.path
     }
 
+    static var isWordCraftAvailable: Bool {
+        defaultWordCraftExecutableURL != nil
+    }
+
+    static var detectedWordCraftPath: String? {
+        defaultWordCraftExecutableURL?.path
+    }
+
     private static var defaultLibreOfficeExecutableURL: URL? {
         let candidates = [
             "/Applications/LibreOffice.app/Contents/MacOS/soffice",
@@ -56,6 +64,13 @@ nonisolated struct WordDocumentConverter: Sendable {
             .first { FileManager.default.isExecutableFile(atPath: $0.path) }
     }
 
+    private static var defaultWordCraftExecutableURL: URL? {
+        let url = URL(
+            fileURLWithPath: "/Applications/WordCraft.app/Contents/MacOS/wordcraft-cli"
+        )
+        return FileManager.default.isExecutableFile(atPath: url.path) ? url : nil
+    }
+
     private let libreOfficeExecutableURL: URL?
     private let wordCraftExecutableURL: URL?
 
@@ -64,10 +79,7 @@ nonisolated struct WordDocumentConverter: Sendable {
         wordCraftExecutableURL: URL? = nil
     ) {
         self.libreOfficeExecutableURL = libreOfficeExecutableURL ?? Self.defaultLibreOfficeExecutableURL
-        let defaultWordCraftURL = URL(
-            fileURLWithPath: "/Applications/WordCraft.app/Contents/MacOS/wordcraft-cli"
-        )
-        self.wordCraftExecutableURL = wordCraftExecutableURL ?? defaultWordCraftURL
+        self.wordCraftExecutableURL = wordCraftExecutableURL ?? Self.defaultWordCraftExecutableURL
     }
 
     static func validate(sourceURL: URL) throws {

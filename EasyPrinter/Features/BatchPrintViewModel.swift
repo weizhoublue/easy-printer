@@ -42,6 +42,7 @@ final class BatchPrintViewModel: ObservableObject {
     @Published private(set) var advancedOptions: [PrinterAdvancedOption] = []
     @Published private(set) var advancedOptionsError: String?
     @Published private(set) var isWordConverterAvailable = WordDocumentConverter.isAvailable
+    @Published private(set) var isWordCraftAvailable = WordDocumentConverter.isWordCraftAvailable
     @Published private(set) var isInstallingLibreOffice = false
     @Published private(set) var libreOfficeInstallMessage: String?
     @Published var bannerMessage: String?
@@ -608,6 +609,7 @@ final class BatchPrintViewModel: ObservableObject {
 
     func refreshWordConverterStatus() {
         isWordConverterAvailable = WordDocumentConverter.isAvailable
+        isWordCraftAvailable = WordDocumentConverter.isWordCraftAvailable
     }
 
     func installLibreOffice() {

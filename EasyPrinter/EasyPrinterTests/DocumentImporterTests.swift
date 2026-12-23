@@ -434,6 +434,25 @@ final class DocumentImporterTests: XCTestCase {
         }
     }
 
+    func testWordCraftReadinessMatchesDetectedCLI() {
+        let detectedPath = WordDocumentConverter.detectedWordCraftPath
+        XCTAssertEqual(WordDocumentConverter.isWordCraftAvailable, detectedPath != nil)
+        if let detectedPath {
+            XCTAssertTrue(FileManager.default.isExecutableFile(atPath: detectedPath))
+        }
+
+        let model = BatchPrintViewModel(
+            importer: DocumentImporter(conversionStore: conversionStore),
+            printSystem: DocumentTestPrintSystem(),
+            preparer: DocumentTestPreparer()
+        )
+        XCTAssertEqual(model.isWordCraftAvailable, WordDocumentConverter.isWordCraftAvailable)
+
+        model.refreshWordConverterStatus()
+
+        XCTAssertEqual(model.isWordCraftAvailable, WordDocumentConverter.isWordCraftAvailable)
+    }
+
     func testWordCraftImportRecordsSuccessfulConverterWithoutWarning() async throws {
         let executable = "/Applications/WordCraft.app/Contents/MacOS/wordcraft-cli"
         guard FileManager.default.isExecutableFile(atPath: executable) else {
