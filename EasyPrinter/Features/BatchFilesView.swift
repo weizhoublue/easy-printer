@@ -47,7 +47,10 @@ struct BatchFilesView: View {
                                             document: binding,
                                             batchDefaults: model.settings,
                                             papers: model.selectedPrinter?.papers ?? [],
-                                            onRemove: { model.removeDocument(id: document.id) }
+                                            onRemove: { model.removeDocument(id: document.id) },
+                                            onRetryWithLibreOffice: {
+                                                model.retryWithLibreOffice(id: document.id)
+                                            }
                                         )
                                     }
                                 }
@@ -75,6 +78,8 @@ struct BatchFilesView: View {
                 .buttonStyle(.borderedProminent)
                 .disabled(
                     model.documents.isEmpty
+                        || model.isScanningDroppedItems
+                        || model.isPrinting
                         || model.settings.printerID.isEmpty
                         || model.selectedPrinter?.state == .unavailable
                 )
@@ -187,6 +192,7 @@ struct PrintableDocumentRow: View {
     let batchDefaults: BatchPrintSettings
     let papers: [PaperSize]
     let onRemove: () -> Void
+    var onRetryWithLibreOffice: (() -> Void)? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -320,8 +326,29 @@ struct PrintableDocumentRow: View {
 
             if case .invalid(let message) = document.status {
                 DocumentErrorText(message)
+                if document.canRetryWithLibreOffice == true,
+                   let onRetryWithLibreOffice {
+                    Button("改用 LibreOffice 重试", action: onRetryWithLibreOffice)
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .help("转换可能产生不同的字体和分页，请核对结果后再打印")
+                }
             } else if case .failed(let message) = document.status {
                 DocumentErrorText(message)
+            }
+
+            if let converterName = document.converterName, !document.status.isInvalid {
+                Label("\(converterName) 转换成功", systemImage: "checkmark.circle.fill")
+                    .font(.caption)
+                    .foregroundStyle(.green)
+                    .accessibilityLabel("\(document.fileName)：\(converterName) 转换成功")
+            }
+
+            if let conversionWarning = document.conversionWarning {
+                Label(conversionWarning, systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
         .padding(.horizontal, 8)

@@ -22,6 +22,7 @@ enum PDFPreprocessError: Error, LocalizedError {
     case grayscaleFilterUnavailable
     case cannotApplyGrayscaleFilter
     case cannotRasterizeGrayscalePage(Int)
+    case annotationDocumentUnreadable
 
     var errorDescription: String? {
         switch self {
@@ -33,12 +34,18 @@ enum PDFPreprocessError: Error, LocalizedError {
         case .grayscaleFilterUnavailable: return "系统灰度滤镜不可用。"
         case .cannotApplyGrayscaleFilter: return "无法应用系统灰度滤镜。"
         case .cannotRasterizeGrayscalePage(let page): return "无法将 PDF 第 \(page) 页转换为灰度。"
+        case .annotationDocumentUnreadable: return "无法读取 PDF 批注，已停止处理以避免丢失批注。"
         }
     }
 }
 
 nonisolated struct PDFPreprocessor: Sendable {
+    private let annotationDocumentProvider: @Sendable (URL) -> PDFDocument?
     private var fileManager: FileManager { .default }
+
+    init(annotationDocumentProvider: @escaping @Sendable (URL) -> PDFDocument? = { PDFDocument(url: $0) }) {
+        self.annotationDocumentProvider = annotationDocumentProvider
+    }
 
     func preprocess(
         sourceURL: URL,
@@ -50,10 +57,13 @@ nonisolated struct PDFPreprocessor: Sendable {
         guard let source = CGPDFDocument(sourceURL as CFURL) else {
             throw PDFPreprocessError.unreadableDocument
         }
+        try PDFContentValidator.validate(source)
         guard !selection.pages.isEmpty else {
             throw PDFPreprocessError.pageSelectionRequired
         }
-        let annotationDocument = PDFDocument(url: sourceURL)
+        guard let annotationDocument = annotationDocumentProvider(sourceURL) else {
+            throw PDFPreprocessError.annotationDocumentUnreadable
+        }
 
         try fileManager.createDirectory(
             at: outputURL.deletingLastPathComponent(),
@@ -97,7 +107,7 @@ nonisolated struct PDFPreprocessor: Sendable {
             }
 
             let outputBox = displayedBox(for: page, pageBox: pageBox)
-            let pdfPage = annotationDocument?.page(at: pageNumber - 1)
+            let pdfPage = annotationDocument.page(at: pageNumber - 1)
             // 位图上下文按显示标记绘制，打印时需要与 Print flag 保持一致。
             pdfPage?.annotations.forEach { $0.shouldDisplay = $0.shouldPrint }
             if grayscale,

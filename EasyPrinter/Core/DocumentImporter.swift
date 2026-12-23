@@ -5,6 +5,8 @@ nonisolated struct ImportedDocument: Equatable, Sendable {
     let originalURL: URL
     let pdfURL: URL
     let pageCount: Int
+    var converterName: String? = nil
+    var conversionWarning: String? = nil
 
     var defaultPageRange: String {
         pageCount == 1 ? "1" : "1-\(pageCount)"
@@ -17,6 +19,7 @@ nonisolated enum DocumentImportError: Error, LocalizedError {
     case unsupported(String)
     case conversionStoreUnavailable
     case convertedPDFUnreadable
+    case sourceChangedDuringImport
 
     var errorDescription: String? {
         switch self {
@@ -26,6 +29,8 @@ nonisolated enum DocumentImportError: Error, LocalizedError {
             return "无法创建文档转换缓存。"
         case .convertedPDFUnreadable:
             return "转换后的 PDF 无法读取。"
+        case .sourceChangedDuringImport:
+            return "文件在添加过程中发生变化，请重新添加。"
         }
     }
 }
@@ -52,26 +57,60 @@ nonisolated struct DocumentImporter: Sendable {
         conversionStore?.cleanupOldFiles()
     }
 
-    func importDocument(at url: URL) throws -> ImportedDocument {
+    func importDocument(
+        at url: URL,
+        useOriginalWordEditor: Bool = true
+    ) throws -> ImportedDocument {
         switch SupportedDocumentTypes.kind(for: url) {
         case .pdf:
             let imported = try pdfImporter.importDocument(at: url)
-            return ImportedDocument(
-                originalURL: url,
-                pdfURL: url,
-                pageCount: imported.pageCount
-            )
-        case .image:
             return try convert(url: url) { sourceURL, outputURL in
-                try imageConverter.convert(sourceURL: sourceURL, outputURL: outputURL)
+                try FileManager.default.copyItem(at: sourceURL, to: outputURL)
+                try FileManager.default.setAttributes(
+                    [.modificationDate: Date()],
+                    ofItemAtPath: outputURL.path
+                )
+                return imported.pageCount
             }
+        case .image:
+            var conversionWarning: String?
+            var imported = try convert(url: url) { sourceURL, outputURL in
+                let conversion = try imageConverter.convert(sourceURL: sourceURL, outputURL: outputURL)
+                conversionWarning = conversion.warning
+                return conversion.pageCount
+            }
+            imported.conversionWarning = conversionWarning
+            return imported
         case .word:
-            return try convert(url: url) { sourceURL, outputURL in
-                try wordConverter.convert(sourceURL: sourceURL, outputURL: outputURL)
-                guard let document = PDFDocument(url: outputURL), document.pageCount > 0 else {
-                    throw DocumentImportError.convertedPDFUnreadable
+            var converterName: String?
+            var conversionWarning: String?
+            do {
+                var imported = try convert(url: url) { sourceURL, outputURL in
+                    let conversion = try wordConverter.convert(
+                        sourceURL: sourceURL,
+                        outputURL: outputURL,
+                        useOriginalEditor: useOriginalWordEditor
+                    )
+                    converterName = conversion.converterName
+                    conversionWarning = conversion.warning
+                    guard let document = PDFDocument(url: outputURL), document.pageCount > 0 else {
+                        throw DocumentImportError.convertedPDFUnreadable
+                    }
+                    return document.pageCount
                 }
-                return document.pageCount
+                imported.converterName = converterName
+                imported.conversionWarning = conversionWarning
+                return imported
+            } catch let error as DocumentImportError {
+                if useOriginalWordEditor,
+                   converterName == "WordCraft",
+                   case .convertedPDFUnreadable = error {
+                    throw WordConversionError.originalEditorFailed(
+                        editor: "WordCraft",
+                        reason: error.localizedDescription
+                    )
+                }
+                throw error
             }
         case nil:
             throw DocumentImportError.unsupported(url.pathExtension.lowercased())

@@ -23,7 +23,7 @@ final class BatchPrintViewModelTests: XCTestCase {
         let printSystem = PrintSystemStub()
         printSystem.failingFileName = "failure.pdf"
         let preparer = PrintPreparerStub()
-        let model = BatchPrintViewModel(printSystem: printSystem, preparer: preparer)
+        let model = makeModel(printSystem: printSystem, preparer: preparer)
         model.addFiles(urls: [
             try makePDF(named: "first.pdf"),
             try makePDF(named: "failure.pdf"),
@@ -50,7 +50,7 @@ final class BatchPrintViewModelTests: XCTestCase {
             makeAdvancedOption(keyword: "InputSlot", values: ["1Tray", "2Tray"])
         ])
         printSystem.failingFileName = "retry.pdf"
-        let model = BatchPrintViewModel(printSystem: printSystem, preparer: PrintPreparerStub())
+        let model = makeModel(printSystem: printSystem, preparer: PrintPreparerStub())
         model.settings.advancedOptions = ["InputSlot": "2Tray"]
         model.addFiles(urls: [try makePDF(named: "retry.pdf")])
         model.startPrinting()
@@ -73,7 +73,7 @@ final class BatchPrintViewModelTests: XCTestCase {
             makeAdvancedOption(keyword: "InputSlot", values: ["1Tray", "2Tray"])
         ])
         printSystem.failingFileName = "retry.pdf"
-        let model = BatchPrintViewModel(printSystem: printSystem, preparer: PrintPreparerStub())
+        let model = makeModel(printSystem: printSystem, preparer: PrintPreparerStub())
         model.settings.advancedOptions = ["InputSlot": "2Tray"]
         model.addFiles(urls: [try makePDF(named: "retry.pdf")])
         model.startPrinting()
@@ -91,13 +91,13 @@ final class BatchPrintViewModelTests: XCTestCase {
     }
 
     func testDraftCanBeEditedWhilePreviousBatchIsSubmitting() async throws {
-        let model = BatchPrintViewModel(
+        let model = makeModel(
             printSystem: PrintSystemStub(),
             preparer: PrintPreparerStub(delay: 0.3)
         )
         model.addFiles(urls: [try makePDF(named: "submitting.pdf")])
         model.startPrinting()
-        await waitUntil { model.isPrinting }
+        await waitUntil { model.batches.count == 1 }
 
         model.addFiles(urls: [try makePDF(named: "draft.pdf")])
         XCTAssertEqual(model.documents.count, 1)
@@ -115,10 +115,42 @@ final class BatchPrintViewModelTests: XCTestCase {
         await waitUntil { !model.isPrinting }
     }
 
+    func testPrintSettingsChangedDuringValidationDoNotChangeSubmittedBatch() async throws {
+        let printSystem = PrintSystemStub()
+        let model = makeModel(printSystem: printSystem, preparer: PrintPreparerStub())
+        model.settings.copies = 1
+        model.addFiles(urls: [try makePDF(named: "settings-snapshot.pdf")])
+
+        model.startPrinting()
+        model.settings.copies = 3
+        await waitUntil { !model.isPrinting }
+
+        XCTAssertEqual(model.batches.first?.settings.copies, 1)
+        XCTAssertEqual(printSystem.submittedSettings.map(\.copies), [1])
+        XCTAssertEqual(model.settings.copies, 3)
+    }
+
+    func testDraftAddedDuringPrintValidationRemainsForNextBatch() async throws {
+        let printSystem = PrintSystemStub()
+        let model = makeModel(
+            printSystem: printSystem,
+            preparer: PrintPreparerStub(delay: 0.1)
+        )
+        model.addFiles(urls: [try makePDF(named: "submitted.pdf")])
+
+        model.startPrinting()
+        model.addFiles(urls: [try makePDF(named: "next-draft.pdf")])
+        await waitUntil { !model.isPrinting }
+
+        XCTAssertEqual(model.batches.flatMap(\.documents).map(\.fileName), ["submitted.pdf"])
+        XCTAssertEqual(model.documents.map(\.fileName), ["next-draft.pdf"])
+        XCTAssertEqual(printSystem.submittedFileNames, ["submitted.pdf"])
+    }
+
     func testCancelMarksOnlyDocumentsNotYetSubmittedAsCancelled() async throws {
         let printSystem = PrintSystemStub()
         let preparer = PrintPreparerStub(delay: 0.15)
-        let model = BatchPrintViewModel(printSystem: printSystem, preparer: preparer)
+        let model = makeModel(printSystem: printSystem, preparer: preparer)
         model.addFiles(urls: [
             try makePDF(named: "first.pdf"),
             try makePDF(named: "second.pdf"),
@@ -134,8 +166,8 @@ final class BatchPrintViewModelTests: XCTestCase {
         XCTAssertEqual(printSystem.submittedFileNames, ["first.pdf"])
     }
 
-    func testStartAndEndPagesDefaultToAllPagesAndRemainAfterValidation() throws {
-        let model = BatchPrintViewModel(printSystem: PrintSystemStub(), preparer: PrintPreparerStub())
+    func testStartAndEndPagesDefaultToAllPagesAndRemainAfterValidation() async throws {
+        let model = makeModel(printSystem: PrintSystemStub(), preparer: PrintPreparerStub())
         model.addFiles(urls: [try makePDF(named: "document.pdf", pageCount: 3)])
         let document = try XCTUnwrap(model.documents.first)
 
@@ -147,7 +179,8 @@ final class BatchPrintViewModelTests: XCTestCase {
         let binding = try XCTUnwrap(model.binding(for: document.id))
         binding.wrappedValue.startPage = 2
         binding.wrappedValue.endPage = 3
-        XCTAssertTrue(model.validateDocumentsForPrinting())
+        let isValid = await model.validateDocumentsForPrinting()
+        XCTAssertTrue(isValid)
 
         if case .files = model.step { } else {
             XCTFail("Validation should remain on the combined files and settings page")
@@ -157,8 +190,121 @@ final class BatchPrintViewModelTests: XCTestCase {
         XCTAssertEqual(model.documents[0].pageRange, "2-3")
     }
 
+    func testMultipleOldPDFSnapshotsSurviveImportAndAllSubmit() async throws {
+        let printSystem = PrintSystemStub()
+        let model = makeModel(printSystem: printSystem, preparer: PrintPreparerStub())
+        let oldDate = Date().addingTimeInterval(-30 * 24 * 60 * 60)
+        let urls = try ["old-first.pdf", "old-second.pdf", "old-third.pdf"].map { name in
+            let url = try makePDF(named: name)
+            try FileManager.default.setAttributes([.modificationDate: oldDate], ofItemAtPath: url.path)
+            return url
+        }
+
+        model.addFiles(urls: urls)
+        XCTAssertEqual(model.documents.count, 3)
+        for document in model.documents {
+            let snapshotURL = try XCTUnwrap(document.convertedPDFURL)
+            XCTAssertTrue(FileManager.default.fileExists(atPath: snapshotURL.path))
+            let modifiedAt = try XCTUnwrap(
+                snapshotURL.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+            )
+            XCTAssertGreaterThan(modifiedAt.timeIntervalSinceNow, -60)
+        }
+
+        model.startPrinting()
+        await waitUntil { !model.isPrinting }
+
+        XCTAssertEqual(printSystem.submittedFileNames, urls.map(\.lastPathComponent))
+        XCTAssertEqual(model.batches.first?.documents.map(\.status), [.submitted, .submitted, .submitted])
+    }
+
+    func testCorrectedPageRangeIsIncludedOnNextPrintAttempt() async throws {
+        let printSystem = PrintSystemStub()
+        let model = makeModel(printSystem: printSystem, preparer: PrintPreparerStub())
+        model.addFiles(urls: [
+            try makePDF(named: "valid.pdf", pageCount: 2),
+            try makePDF(named: "corrected.pdf", pageCount: 2)
+        ])
+        let correctedID = try XCTUnwrap(model.documents.last?.id)
+        model.binding(for: correctedID)?.wrappedValue.startPage = 2
+        model.binding(for: correctedID)?.wrappedValue.endPage = 1
+
+        model.startPrinting()
+        await waitUntil { !model.isPrinting }
+        XCTAssertTrue(model.batches.isEmpty)
+        model.binding(for: correctedID)?.wrappedValue.endPage = 2
+        model.binding(for: correctedID)?.wrappedValue.startPage = 1
+
+        model.startPrinting()
+        await waitUntil { !model.isPrinting }
+
+        XCTAssertEqual(printSystem.submittedFileNames, ["valid.pdf", "corrected.pdf"])
+        XCTAssertEqual(model.batches.first?.documents.map(\.status), [.submitted, .submitted])
+        XCTAssertTrue(model.documents.isEmpty)
+    }
+
+    func testRemovedDocumentDuringValidationDoesNotCreateFailedBatchEntry() async throws {
+        let printSystem = PrintSystemStub()
+        let model = makeModel(printSystem: printSystem, preparer: PrintPreparerStub())
+        model.addFiles(urls: [
+            try makePDF(named: "keep.pdf"),
+            try makePDF(named: "removed.pdf")
+        ])
+        let removedID = try XCTUnwrap(model.documents.last?.id)
+
+        model.startPrinting()
+        model.removeDocument(id: removedID)
+        await waitUntil { !model.isPrinting }
+
+        XCTAssertEqual(printSystem.submittedFileNames, ["keep.pdf"])
+        XCTAssertEqual(model.batches.flatMap(\.documents).map(\.fileName), ["keep.pdf"])
+        XCTAssertEqual(model.batches.first?.documents.first?.status, .submitted)
+    }
+
+    func testChangedPDFWithSameModificationDateBlocksPrintSubmission() async throws {
+        let printSystem = PrintSystemStub()
+        let model = makeModel(printSystem: printSystem, preparer: PrintPreparerStub())
+        let pdf = try makePDF(named: "changed-before-print.pdf", pageCount: 1)
+        let originalDate = Date(timeIntervalSince1970: 1_700_000_000)
+        try FileManager.default.setAttributes([.modificationDate: originalDate], ofItemAtPath: pdf.path)
+        model.addFiles(urls: [pdf])
+        let originalHash = try XCTUnwrap(model.documents.first?.sourceContentHash)
+
+        _ = try makePDF(named: "changed-before-print.pdf", pageCount: 2)
+        try FileManager.default.setAttributes([.modificationDate: originalDate], ofItemAtPath: pdf.path)
+        model.startPrinting()
+        await waitUntil { !model.isPrinting }
+
+        XCTAssertTrue(model.batches.isEmpty)
+        XCTAssertTrue(printSystem.submittedFileNames.isEmpty)
+        XCTAssertEqual(model.documents.first?.sourceContentHash, originalHash)
+        XCTAssertEqual(model.documents.first?.pageCount, 1)
+        guard case .invalid(let message) = model.documents.first?.status else {
+            return XCTFail("A changed source PDF must not be submitted with stale page metadata")
+        }
+        XCTAssertTrue(message.contains("发生变化"))
+    }
+
+    func testDroppingReplacementPDFRefreshesPageCountAndFingerprint() async throws {
+        let model = makeModel(printSystem: PrintSystemStub(), preparer: PrintPreparerStub())
+        let pdf = try makePDF(named: "replacement.pdf", pageCount: 1)
+        model.addDroppedItems(urls: [pdf])
+        await waitUntil { !model.isScanningDroppedItems }
+        let originalHash = try XCTUnwrap(model.documents.first?.sourceContentHash)
+
+        _ = try makePDF(named: "replacement.pdf", pageCount: 3)
+        model.addDroppedItems(urls: [pdf])
+        await waitUntil { !model.isScanningDroppedItems }
+
+        XCTAssertEqual(model.documents.count, 1)
+        XCTAssertEqual(model.documents.first?.pageCount, 3)
+        XCTAssertEqual(model.documents.first?.endPage, 3)
+        XCTAssertNotEqual(model.documents.first?.sourceContentHash, originalHash)
+        XCTAssertEqual(model.documents.first?.status, .waiting)
+    }
+
     func testDroppingFilesOnHomeOpensPageSetup() throws {
-        let model = BatchPrintViewModel(printSystem: PrintSystemStub(), preparer: PrintPreparerStub())
+        let model = makeModel(printSystem: PrintSystemStub(), preparer: PrintPreparerStub())
         guard case .home = model.step else {
             return XCTFail("The app should start on the batch home")
         }
@@ -187,7 +333,7 @@ final class BatchPrintViewModelTests: XCTestCase {
     }
 
     func testDroppingFilesWithoutAvailablePrinterShowsAlertAndStaysOnHome() async throws {
-        let model = BatchPrintViewModel(
+        let model = makeModel(
             printSystem: PrintSystemStub(printers: []),
             preparer: PrintPreparerStub()
         )
@@ -204,7 +350,7 @@ final class BatchPrintViewModelTests: XCTestCase {
     }
 
     func testAddingSameFileAcrossDropsDoesNotDuplicate() throws {
-        let model = BatchPrintViewModel(printSystem: PrintSystemStub(), preparer: PrintPreparerStub())
+        let model = makeModel(printSystem: PrintSystemStub(), preparer: PrintPreparerStub())
         let pdf = try makePDF(named: "same-file.pdf")
 
         model.addFiles(urls: [pdf])
@@ -215,7 +361,7 @@ final class BatchPrintViewModelTests: XCTestCase {
     }
 
     func testDroppingExistingFileReturnsToDraftWithoutAlert() async throws {
-        let model = BatchPrintViewModel(printSystem: PrintSystemStub(), preparer: PrintPreparerStub())
+        let model = makeModel(printSystem: PrintSystemStub(), preparer: PrintPreparerStub())
         let pdf = try makePDF(named: "existing-draft.pdf")
         model.addDroppedItems(urls: [pdf])
         await waitUntil { !model.isScanningDroppedItems }
@@ -233,7 +379,7 @@ final class BatchPrintViewModelTests: XCTestCase {
     }
 
     func testDroppingDocumentWithInvalidPageRangePreservesDraft() async throws {
-        let model = BatchPrintViewModel(printSystem: PrintSystemStub(), preparer: PrintPreparerStub())
+        let model = makeModel(printSystem: PrintSystemStub(), preparer: PrintPreparerStub())
         let pdf = try makePDF(named: "invalid-range-draft.pdf")
         model.addDroppedItems(urls: [pdf])
         await waitUntil { !model.isScanningDroppedItems }
@@ -246,7 +392,8 @@ final class BatchPrintViewModelTests: XCTestCase {
             paperID: "custom-paper",
             orientation: .landscape
         )
-        XCTAssertFalse(model.validateDocumentsForPrinting())
+        let isValid = await model.validateDocumentsForPrinting()
+        XCTAssertFalse(isValid)
         model.showHome()
 
         model.addDroppedItems(urls: [pdf])
@@ -280,7 +427,7 @@ final class BatchPrintViewModelTests: XCTestCase {
         )
         try Data("not a pdf".utf8).write(to: folder.appendingPathComponent("notes.txt"))
 
-        let model = BatchPrintViewModel(printSystem: PrintSystemStub(), preparer: PrintPreparerStub())
+        let model = makeModel(printSystem: PrintSystemStub(), preparer: PrintPreparerStub())
         model.addDroppedItems(urls: [folder])
         await waitUntil { !model.isScanningDroppedItems }
 
@@ -296,7 +443,7 @@ final class BatchPrintViewModelTests: XCTestCase {
         let folder = temporaryDirectory.appendingPathComponent("empty-folder", isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
 
-        let model = BatchPrintViewModel(printSystem: PrintSystemStub(), preparer: PrintPreparerStub())
+        let model = makeModel(printSystem: PrintSystemStub(), preparer: PrintPreparerStub())
         model.addDroppedItems(urls: [folder])
         await waitUntil { !model.isScanningDroppedItems }
 
@@ -308,7 +455,7 @@ final class BatchPrintViewModelTests: XCTestCase {
     }
 
     func testDocumentBindingStaysSafeAfterClearingFiles() throws {
-        let model = BatchPrintViewModel(printSystem: PrintSystemStub(), preparer: PrintPreparerStub())
+        let model = makeModel(printSystem: PrintSystemStub(), preparer: PrintPreparerStub())
         model.addFiles(urls: [try makePDF(named: "clear-binding.pdf")])
         let id = try XCTUnwrap(model.documents.first?.id)
         let binding = try XCTUnwrap(model.binding(for: id))
@@ -325,7 +472,7 @@ final class BatchPrintViewModelTests: XCTestCase {
 
     func testEndPageBeyondTotalBlocksPrintSubmission() async throws {
         let printSystem = PrintSystemStub()
-        let model = BatchPrintViewModel(printSystem: printSystem, preparer: PrintPreparerStub())
+        let model = makeModel(printSystem: printSystem, preparer: PrintPreparerStub())
         model.addFiles(urls: [try makePDF(named: "document.pdf", pageCount: 2)])
         let document = try XCTUnwrap(model.documents.first)
         let binding = try XCTUnwrap(model.binding(for: document.id))
@@ -347,7 +494,7 @@ final class BatchPrintViewModelTests: XCTestCase {
 
     func testInvalidPageRangeBlocksPrintSubmission() async throws {
         let printSystem = PrintSystemStub()
-        let model = BatchPrintViewModel(printSystem: printSystem, preparer: PrintPreparerStub())
+        let model = makeModel(printSystem: printSystem, preparer: PrintPreparerStub())
         model.addFiles(urls: [try makePDF(named: "document.pdf")])
         guard let id = model.documents.first?.id, let binding = model.binding(for: id) else {
             return XCTFail("Missing imported document")
@@ -467,7 +614,7 @@ final class BatchPrintViewModelTests: XCTestCase {
     func testEachDocumentSubmitsItsOwnResolvedSettingsInListOrder() async throws {
         let printSystem = PrintSystemStub()
         let preparer = PrintPreparerStub()
-        let model = BatchPrintViewModel(printSystem: printSystem, preparer: preparer)
+        let model = makeModel(printSystem: printSystem, preparer: preparer)
         model.settings = BatchPrintSettings(
             printerID: "test-printer",
             colorMode: .blackAndWhite,
@@ -519,7 +666,7 @@ final class BatchPrintViewModelTests: XCTestCase {
 
     func testSubmittedBatchesRemainIndependentlyOnHomeAndCanBeDeleted() async throws {
         let printSystem = PrintSystemStub()
-        let model = BatchPrintViewModel(printSystem: printSystem, preparer: PrintPreparerStub())
+        let model = makeModel(printSystem: printSystem, preparer: PrintPreparerStub())
 
         model.addFiles(urls: [try makePDF(named: "first.pdf")])
         model.startPrinting()
@@ -549,7 +696,7 @@ final class BatchPrintViewModelTests: XCTestCase {
             makeAdvancedOption(keyword: "InputSlot", values: ["1Tray", "2Tray"])
         ])
         let preparer = PrintPreparerStub()
-        let model = BatchPrintViewModel(printSystem: printSystem, preparer: preparer)
+        let model = makeModel(printSystem: printSystem, preparer: preparer)
         model.settings = BatchPrintSettings(
             printerID: "test-printer",
             colorMode: .blackAndWhite,
@@ -595,9 +742,50 @@ final class BatchPrintViewModelTests: XCTestCase {
         XCTAssertEqual(preparer.grayscaleValues, [false, false])
     }
 
+    func testReprintChangedPDFUsesSubmittedSnapshot() async throws {
+        let printSystem = PrintSystemStub()
+        let preparer = PrintPreparerStub()
+        let model = makeModel(printSystem: printSystem, preparer: preparer)
+        let sourceURL = try makePDF(named: "changed-reprint.pdf", pageCount: 2)
+        model.addFiles(urls: [sourceURL])
+        model.startPrinting()
+        await waitUntil { !model.isPrinting }
+        let originalID = try XCTUnwrap(model.batches.first?.id)
+        let originalBytes = try XCTUnwrap(preparer.preparedData.first)
+        _ = try makePDF(named: "changed-reprint.pdf", pageCount: 5)
+
+        model.reprintBatch(batchID: originalID)
+        await waitUntil { !model.isPrinting }
+
+        XCTAssertEqual(preparer.preparedData.count, 2)
+        XCTAssertEqual(preparer.preparedData.last, originalBytes)
+        XCTAssertEqual(printSystem.submittedFileNames, ["changed-reprint.pdf", "changed-reprint.pdf"])
+    }
+
+    func testRetryChangedPDFUsesSubmittedSnapshot() async throws {
+        let printSystem = PrintSystemStub()
+        printSystem.failingFileName = "changed-retry.pdf"
+        let preparer = PrintPreparerStub()
+        let model = makeModel(printSystem: printSystem, preparer: preparer)
+        let sourceURL = try makePDF(named: "changed-retry.pdf", pageCount: 2)
+        model.addFiles(urls: [sourceURL])
+        model.startPrinting()
+        await waitUntil { !model.isPrinting }
+        let originalBytes = try XCTUnwrap(preparer.preparedData.first)
+        _ = try makePDF(named: "changed-retry.pdf", pageCount: 5)
+        printSystem.failingFileName = nil
+
+        model.retryFailedDocuments()
+        await waitUntil { !model.isPrinting }
+
+        XCTAssertEqual(preparer.preparedData.count, 2)
+        XCTAssertEqual(preparer.preparedData.last, originalBytes)
+        XCTAssertEqual(model.batches.first?.documents.first?.status, .submitted)
+    }
+
     func testReprintMissingSourceDoesNotCreateBatchOrSubmit() async throws {
         let printSystem = PrintSystemStub()
-        let model = BatchPrintViewModel(printSystem: printSystem, preparer: PrintPreparerStub())
+        let model = makeModel(printSystem: printSystem, preparer: PrintPreparerStub())
         let sourceURL = try makePDF(named: "missing-reprint.pdf")
         model.addFiles(urls: [sourceURL])
         model.startPrinting()
@@ -612,6 +800,42 @@ final class BatchPrintViewModelTests: XCTestCase {
         XCTAssertEqual(model.batches.count, 1)
         XCTAssertEqual(printSystem.submittedFileNames.count, submissionCount)
         XCTAssertEqual(model.bannerMessage, "无法重新打印，以下文件不存在或已移动：missing-reprint.pdf。请重新添加文件。")
+    }
+
+    func testLegacyPDFWithoutSnapshotCannotBeRetriedOrReprinted() async throws {
+        let sourceURL = try makePDF(named: "legacy.pdf")
+        let document = PrintableDocument(
+            url: sourceURL,
+            pageCount: 1,
+            startPage: 1,
+            endPage: 1,
+            status: .failed("旧任务失败")
+        )
+        let batchID = UUID()
+        let store = BatchHistoryStore(fileURL: temporaryDirectory.appendingPathComponent("legacy.json"))
+        try store.save([
+            PrintBatch(
+                id: batchID,
+                printerName: "Test Printer",
+                settings: BatchPrintSettings(printerID: "test-printer"),
+                documents: [document]
+            )
+        ])
+        let printSystem = PrintSystemStub()
+        let model = makeModel(
+            printSystem: printSystem,
+            preparer: PrintPreparerStub(),
+            historyStore: store
+        )
+
+        model.retryFailedDocuments(batchID: batchID)
+        XCTAssertTrue(model.bannerMessage?.contains("没有批次快照") == true)
+        model.reprintBatch(batchID: batchID)
+
+        XCTAssertFalse(model.isPrinting)
+        XCTAssertEqual(model.batches.count, 1)
+        XCTAssertTrue(printSystem.submittedFileNames.isEmpty)
+        XCTAssertTrue(model.bannerMessage?.contains("没有批次快照") == true)
     }
 
     func testReprintCopiesConvertedPDFSoDeletingOldBatchKeepsNewSource() async throws {
@@ -642,7 +866,7 @@ final class BatchPrintViewModelTests: XCTestCase {
             )
         ])
         let printSystem = PrintSystemStub()
-        let model = BatchPrintViewModel(
+        let model = makeModel(
             printSystem: printSystem,
             preparer: PrintPreparerStub(),
             historyStore: store
@@ -665,7 +889,7 @@ final class BatchPrintViewModelTests: XCTestCase {
 
     func testQueueTrackingStoresJobIDAndTerminalState() async throws {
         let tracker = PrintJobTrackerStub(state: .completed, jobID: 42)
-        let model = BatchPrintViewModel(
+        let model = makeModel(
             printSystem: PrintSystemStub(),
             preparer: PrintPreparerStub(),
             jobTracker: tracker
@@ -715,7 +939,7 @@ final class BatchPrintViewModelTests: XCTestCase {
         )
         try store.save([batch])
 
-        let restored = BatchPrintViewModel(
+        let restored = makeModel(
             printSystem: PrintSystemStub(),
             preparer: PrintPreparerStub(),
             historyStore: store
@@ -729,7 +953,7 @@ final class BatchPrintViewModelTests: XCTestCase {
         XCTAssertEqual(restoredCreatedAt.timeIntervalSince1970, batch.createdAt.timeIntervalSince1970, accuracy: 1)
 
         restored.deleteBatch(id: batchID)
-        let afterDeletion = BatchPrintViewModel(
+        let afterDeletion = makeModel(
             printSystem: PrintSystemStub(),
             preparer: PrintPreparerStub(),
             historyStore: store
@@ -759,7 +983,7 @@ final class BatchPrintViewModelTests: XCTestCase {
                 ]
             )
         ])
-        let model = BatchPrintViewModel(
+        let model = makeModel(
             printSystem: PrintSystemStub(),
             preparer: PrintPreparerStub(),
             historyStore: store
@@ -789,7 +1013,7 @@ final class BatchPrintViewModelTests: XCTestCase {
         )
         try store.save([oldBatch, recentBatch])
 
-        let model = BatchPrintViewModel(
+        let model = makeModel(
             printSystem: PrintSystemStub(),
             preparer: PrintPreparerStub(),
             historyStore: store
@@ -836,7 +1060,7 @@ final class BatchPrintViewModelTests: XCTestCase {
     }
 
     func testBatchIsFinishedOnlyWhenNoSubmissionsOrQueueStatesRemainActive() {
-        let model = BatchPrintViewModel(printSystem: PrintSystemStub(), preparer: PrintPreparerStub())
+        let model = makeModel(printSystem: PrintSystemStub(), preparer: PrintPreparerStub())
         let pendingDocument = PrintableDocument(
             url: URL(fileURLWithPath: "/tmp/pending.pdf"),
             pageCount: 1,
@@ -903,7 +1127,7 @@ final class BatchPrintViewModelTests: XCTestCase {
                 documents: [document]
             )
         ])
-        let model = BatchPrintViewModel(
+        let model = makeModel(
             printSystem: PrintSystemStub(),
             preparer: PrintPreparerStub(),
             historyStore: store,
@@ -926,7 +1150,7 @@ final class BatchPrintViewModelTests: XCTestCase {
             SystemPrinter(id: "unhealthy", name: "Unhealthy", isDefault: false, state: .stopped, papers: [], health: .unhealthy, networkStatus: .reachable(latencyMilliseconds: 10)),
             SystemPrinter(id: "unavailable", name: "Unavailable", isDefault: false, state: .unavailable, papers: [], health: .unavailable, networkStatus: .reachable(latencyMilliseconds: 10))
         ]
-        let model = BatchPrintViewModel(
+        let model = makeModel(
             printSystem: PrintSystemStub(printers: printers),
             preparer: PrintPreparerStub()
         )
@@ -934,7 +1158,7 @@ final class BatchPrintViewModelTests: XCTestCase {
         XCTAssertEqual(model.printerSummary, .init(total: 6, available: 2))
     }
 
-    func testUnhealthyDefaultPrinterShowsWarningAndAllowsPrintPreparation() throws {
+    func testUnhealthyDefaultPrinterShowsWarningAndAllowsPrintPreparation() async throws {
         let printer = SystemPrinter(
             id: "unhealthy",
             name: "Paused Printer",
@@ -944,7 +1168,7 @@ final class BatchPrintViewModelTests: XCTestCase {
             health: .unhealthy,
             healthDetails: ["打印队列已暂停"]
         )
-        let model = BatchPrintViewModel(
+        let model = makeModel(
             printSystem: PrintSystemStub(printers: [printer]),
             preparer: PrintPreparerStub()
         )
@@ -952,14 +1176,15 @@ final class BatchPrintViewModelTests: XCTestCase {
 
         XCTAssertEqual(model.settings.printerID, "unhealthy")
         XCTAssertEqual(model.selectedPrinterHealthWarning, "当前打印机：打印队列已暂停")
-        XCTAssertTrue(model.prepareForPrinting())
+        let canPrint = await model.prepareForPrinting()
+        XCTAssertTrue(canPrint)
         XCTAssertNil(model.bannerMessage)
     }
 
     func testSelectingPrinterResetsPaperWithoutDisablingCustomOutput() throws {
         let first = SystemPrinter(id: "first", name: "First", isDefault: true, state: .idle, papers: [], health: .healthy)
         let second = SystemPrinter(id: "second", name: "Second", isDefault: false, state: .idle, papers: [], health: .healthy)
-        let model = BatchPrintViewModel(
+        let model = makeModel(
             printSystem: PrintSystemStub(printers: [first, second]),
             preparer: PrintPreparerStub()
         )
@@ -998,7 +1223,7 @@ final class BatchPrintViewModelTests: XCTestCase {
             ],
             defaultValue: "1Tray"
         )
-        let model = BatchPrintViewModel(
+        let model = makeModel(
             printSystem: PrintSystemStub(printers: [first, second], advancedOptions: [option]),
             preparer: PrintPreparerStub()
         )
@@ -1026,7 +1251,7 @@ final class BatchPrintViewModelTests: XCTestCase {
         let printSystem = PrintSystemStub(advancedOptions: [
             makeAdvancedOption(keyword: "InputSlot", values: ["1Tray", "2Tray"])
         ])
-        let model = BatchPrintViewModel(printSystem: printSystem, preparer: PrintPreparerStub())
+        let model = makeModel(printSystem: printSystem, preparer: PrintPreparerStub())
         model.settings.advancedOptions = ["InputSlot": "2Tray"]
         printSystem.advancedOptionsReadError = PrintSystemError.operationFailed("读取 PPD", status: -1)
 
@@ -1039,7 +1264,7 @@ final class BatchPrintViewModelTests: XCTestCase {
 
     func testCheckingPrintersUpdatesNetworkReachability() async throws {
         let probe = PrinterConnectivityProbeStub(status: .reachable(latencyMilliseconds: 18))
-        let model = BatchPrintViewModel(
+        let model = makeModel(
             printSystem: PrintSystemStub(),
             preparer: PrintPreparerStub(),
             connectivityProbe: probe
@@ -1056,7 +1281,7 @@ final class BatchPrintViewModelTests: XCTestCase {
     }
 
     func testRefreshingPrintersPreservesNetworkReachability() async throws {
-        let model = BatchPrintViewModel(
+        let model = makeModel(
             printSystem: PrintSystemStub(),
             preparer: PrintPreparerStub(),
             connectivityProbe: PrinterConnectivityProbeStub(status: .reachable(latencyMilliseconds: 18))
@@ -1068,6 +1293,27 @@ final class BatchPrintViewModelTests: XCTestCase {
 
         XCTAssertEqual(model.printers.first?.networkStatus, .reachable(latencyMilliseconds: 18))
         XCTAssertEqual(model.printerSummary.available, 1)
+    }
+
+    private func makeModel(
+        printSystem: PrintSystem,
+        preparer: PrintPreparing?,
+        historyStore: BatchHistoryStore? = nil,
+        jobTracker: (any PrintJobTracking)? = nil,
+        connectivityProbe: (any PrinterConnectivityProbing)? = nil
+    ) -> BatchPrintViewModel {
+        BatchPrintViewModel(
+            importer: DocumentImporter(
+                conversionStore: ConvertedDocumentStore(
+                    directoryURL: temporaryDirectory.appendingPathComponent("ConvertedDocuments", isDirectory: true)
+                )
+            ),
+            printSystem: printSystem,
+            preparer: preparer,
+            historyStore: historyStore,
+            jobTracker: jobTracker,
+            connectivityProbe: connectivityProbe
+        )
     }
 
     private func makeAdvancedOption(keyword: String, values: [String]) -> PrinterAdvancedOption {
@@ -1108,6 +1354,7 @@ nonisolated private final class PrintPreparerStub: PrintPreparing, @unchecked Se
     private let delay: TimeInterval
     private let lock = NSLock()
     private var recordedGrayscaleValues: [Bool] = []
+    private var recordedPreparedData: [Data] = []
 
     init(delay: TimeInterval = 0) {
         self.delay = delay
@@ -1119,9 +1366,17 @@ nonisolated private final class PrintPreparerStub: PrintPreparing, @unchecked Se
         return recordedGrayscaleValues
     }
 
+    var preparedData: [Data] {
+        lock.lock()
+        defer { lock.unlock() }
+        return recordedPreparedData
+    }
+
     func prepare(document: PrintableDocument, grayscale: Bool) throws -> URL {
+        let data = try Data(contentsOf: document.printablePDFURL)
         lock.lock()
         recordedGrayscaleValues.append(grayscale)
+        recordedPreparedData.append(data)
         lock.unlock()
         if delay > 0 { Thread.sleep(forTimeInterval: delay) }
         return document.url

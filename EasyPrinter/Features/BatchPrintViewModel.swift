@@ -1,4 +1,5 @@
 import Combine
+import CryptoKit
 import Foundation
 import SwiftUI
 import UniformTypeIdentifiers
@@ -224,7 +225,11 @@ final class BatchPrintViewModel: ObservableObject {
             }.value
 
             guard let self else { return }
-            let targets = self.importTargets(for: scan.files)
+            let existingDocuments = self.documents
+            let plan = await Task.detached(priority: .userInitiated) {
+                Self.importTargets(for: scan.files, existingDocuments: existingDocuments)
+            }.value
+            let targets = self.applyImportPlan(plan)
             let documents = await Task.detached(priority: .userInitiated) {
                 targets.map { Self.makeDocument(at: $0, importer: importer) }
             }.value
@@ -251,16 +256,24 @@ final class BatchPrintViewModel: ObservableObject {
         }
     }
 
-    private func importTargets(for urls: [URL]) -> [URL] {
+    private typealias ImportPlan = (
+        targets: [URL],
+        replacements: [PrintableDocument]
+    )
+
+    nonisolated private static func importTargets(
+        for urls: [URL],
+        existingDocuments: [PrintableDocument]
+    ) -> ImportPlan {
         let existingByPath = Dictionary(
-            documents.map { (Self.normalizedPath($0.url), $0) },
+            existingDocuments.map { (normalizedPath($0.url), $0) },
             uniquingKeysWith: { first, _ in first }
         )
         var targets: [URL] = []
         var replacements: [PrintableDocument] = []
 
         for url in urls {
-            let path = Self.normalizedPath(url)
+            let path = normalizedPath(url)
             guard let existing = existingByPath[path] else {
                 targets.append(url)
                 continue
@@ -268,13 +281,10 @@ final class BatchPrintViewModel: ObservableObject {
 
             let shouldReplace: Bool
             switch SupportedDocumentTypes.kind(for: url) {
-            case .image, .word:
-                let currentModification = Self.sourceModificationDate(for: url)
+            case .pdf, .image, .word:
                 shouldReplace = existing.pageCount == 0
                     || existing.sourceModifiedAt == nil
-                    || (currentModification != nil && currentModification! > existing.sourceModifiedAt!)
-            case .pdf:
-                shouldReplace = existing.pageCount == 0
+                    || sourceContentHash(for: url) != existing.sourceContentHash
             case nil:
                 shouldReplace = false
             }
@@ -284,13 +294,14 @@ final class BatchPrintViewModel: ObservableObject {
                 targets.append(url)
             }
         }
+        return (targets, replacements)
+    }
 
-        if !replacements.isEmpty {
-            let ids = Set(replacements.map(\.id))
-            documents.removeAll { ids.contains($0.id) }
-            replacements.forEach { removeConvertedFile(for: $0) }
-        }
-        return targets
+    private func applyImportPlan(_ plan: ImportPlan) -> [URL] {
+        let ids = Set(plan.replacements.map(\.id))
+        documents.removeAll { ids.contains($0.id) }
+        plan.replacements.forEach { removeConvertedFile(for: $0) }
+        return plan.targets
     }
 
     nonisolated private static func normalizedPath(_ url: URL) -> String {
@@ -299,6 +310,20 @@ final class BatchPrintViewModel: ObservableObject {
 
     nonisolated private static func sourceModificationDate(for url: URL) -> Date? {
         (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+    }
+
+    nonisolated private static func sourceContentHash(for url: URL) -> String? {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? handle.close() }
+        var hasher = SHA256()
+        do {
+            while let data = try handle.read(upToCount: 1024 * 1024), !data.isEmpty {
+                hasher.update(data: data)
+            }
+        } catch {
+            return nil
+        }
+        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
     }
 
     private func removeConvertedFile(for document: PrintableDocument) {
@@ -327,28 +352,52 @@ final class BatchPrintViewModel: ObservableObject {
 
     nonisolated private static func makeDocument(
         at url: URL,
-        importer: DocumentImporter
+        importer: DocumentImporter,
+        useOriginalWordEditor: Bool = true,
+        id: UUID = UUID()
     ) -> PrintableDocument {
+        let sourceContentHash: String?
+        switch SupportedDocumentTypes.kind(for: url) {
+        case .pdf, .image, .word: sourceContentHash = Self.sourceContentHash(for: url)
+        case nil: sourceContentHash = nil
+        }
         do {
-            let imported = try importer.importDocument(at: url)
+            let imported = try importer.importDocument(
+                at: url,
+                useOriginalWordEditor: useOriginalWordEditor
+            )
+            if SupportedDocumentTypes.kind(for: url) == .pdf,
+               Self.sourceContentHash(for: imported.pdfURL) != sourceContentHash {
+                try? FileManager.default.removeItem(at: imported.pdfURL)
+                throw DocumentImportError.sourceChangedDuringImport
+            }
             let originalPath = imported.originalURL.standardizedFileURL.path
             let convertedPath = imported.pdfURL.standardizedFileURL.path
             return PrintableDocument(
+                id: id,
                 url: imported.originalURL,
                 pageCount: imported.pageCount,
                 startPage: 1,
                 endPage: imported.pageCount,
                 status: .waiting,
                 convertedPDFURL: originalPath == convertedPath ? nil : imported.pdfURL,
-                sourceModifiedAt: Self.sourceModificationDate(for: url)
+                sourceModifiedAt: Self.sourceModificationDate(for: url),
+                sourceContentHash: sourceContentHash,
+                converterName: imported.converterName,
+                conversionWarning: imported.conversionWarning,
+                canRetryWithLibreOffice: false
             )
         } catch {
             return PrintableDocument(
+                id: id,
                 url: url,
                 pageCount: 0,
                 startPage: 1,
                 endPage: 0,
-                status: .invalid(error.localizedDescription)
+                status: .invalid(error.localizedDescription),
+                sourceModifiedAt: Self.sourceModificationDate(for: url),
+                sourceContentHash: sourceContentHash,
+                canRetryWithLibreOffice: (error as? WordConversionError)?.canRetryWithLibreOffice ?? false
             )
         }
     }
@@ -360,6 +409,35 @@ final class BatchPrintViewModel: ObservableObject {
         documents.removeAll { $0.id == id }
     }
 
+    func retryWithLibreOffice(id: UUID) {
+        guard !isScanningDroppedItems,
+              let index = documents.firstIndex(where: { $0.id == id }) else { return }
+        let existing = documents[index]
+        guard existing.canRetryWithLibreOffice == true else { return }
+
+        isScanningDroppedItems = true
+        let importer = importer
+        Task { [weak self] in
+            var replacement = await Task.detached(priority: .userInitiated) {
+                Self.makeDocument(
+                    at: existing.url,
+                    importer: importer,
+                    useOriginalWordEditor: false,
+                    id: existing.id
+                )
+            }.value
+            replacement.outputOverrides = existing.outputOverrides
+
+            guard let self else { return }
+            self.isScanningDroppedItems = false
+            guard let index = self.documents.firstIndex(where: { $0.id == id }) else {
+                self.removeConvertedFile(for: replacement)
+                return
+            }
+            self.documents[index] = replacement
+        }
+    }
+
     func clearDocuments() {
         documents.forEach { removeConvertedFile(for: $0) }
         documents.removeAll()
@@ -367,8 +445,8 @@ final class BatchPrintViewModel: ObservableObject {
         bannerMessage = nil
     }
 
-    func prepareForPrinting() -> Bool {
-        guard validateDocumentsForPrinting() else { return false }
+    func prepareForPrinting() async -> Bool {
+        guard await validateDocumentsForPrinting() else { return false }
         refreshPrinters()
         guard !settings.printerID.isEmpty,
               let selectedPrinter,
@@ -381,36 +459,75 @@ final class BatchPrintViewModel: ObservableObject {
     }
 
     @discardableResult
-    func validateDocumentsForPrinting() -> Bool {
+    func validateDocumentsForPrinting() async -> Bool {
+        while true {
+            let snapshot = documents
+            guard let validated = await validatedDocumentsForPrinting(snapshot) else { return false }
+            guard snapshot == documents else { continue }
+            documents = validated
+            bannerMessage = nil
+            return true
+        }
+    }
+
+    private func validatedDocumentsForPrinting(
+        _ candidates: [PrintableDocument]
+    ) async -> [PrintableDocument]? {
+        let currentHashes = await Task.detached(priority: .userInitiated) {
+            Dictionary(uniqueKeysWithValues: candidates.map { document in
+                (document.id, Self.sourceContentHash(for: document.url))
+            })
+        }.value
+        var validated = candidates
         var invalidCount = 0
 
-        for index in documents.indices {
-            let document = documents[index]
+        for index in validated.indices {
+            let document = candidates[index]
             guard document.pageCount > 0 else {
+                invalidCount += 1
+                continue
+            }
+
+            guard FileManager.default.fileExists(atPath: document.url.path) else {
+                validated[index].status = .invalid("原文件已不存在，请重新添加。")
+                invalidCount += 1
+                continue
+            }
+            guard let expectedHash = document.sourceContentHash else {
+                validated[index].status = .invalid("无法核对原文件是否发生变化，请重新添加。")
+                invalidCount += 1
+                continue
+            }
+            guard currentHashes[document.id] == expectedHash else {
+                validated[index].status = .invalid("原文件已在添加后发生变化，请移除并重新拖入，避免打印旧内容或沿用旧页数。")
                 invalidCount += 1
                 continue
             }
 
             do {
                 _ = try PageRangeParser.parse(document.pageRange, pageCount: document.pageCount)
-                documents[index].status = .waiting
+                validated[index].status = .waiting
             } catch {
-                documents[index].status = .invalid(error.localizedDescription)
+                validated[index].status = .invalid(error.localizedDescription)
                 invalidCount += 1
             }
         }
 
+        for (candidate, result) in zip(candidates, validated) {
+            guard let index = documents.firstIndex(where: {
+                $0.id == candidate.id && $0 == candidate
+            }) else { continue }
+            documents[index].status = result.status
+        }
         guard invalidCount == 0 else {
             bannerMessage = "有 \(invalidCount) 份文件不可打印，请修正页码或移除后再继续。"
-            return false
+            return nil
         }
-        guard !documents.isEmpty else {
+        guard !validated.isEmpty else {
             bannerMessage = "请先添加文件。"
-            return false
+            return nil
         }
-
-        bannerMessage = nil
-        return true
+        return validated
     }
 
     func showHome() {
@@ -605,6 +722,10 @@ final class BatchPrintViewModel: ObservableObject {
             bannerMessage = "当前批次正在提交，请等待完成后再开始新批次。"
             return
         }
+        guard !isScanningDroppedItems else {
+            bannerMessage = "正在导入文件，请等待完成后再开始打印。"
+            return
+        }
         guard !settings.printerID.isEmpty,
               let selectedPrinter,
               selectedPrinter.state != .unavailable else {
@@ -612,22 +733,40 @@ final class BatchPrintViewModel: ObservableObject {
             return
         }
 
-        guard validateDocumentsForPrinting() else { return }
+        let submissionDocuments = documents
+        let submissionSettings = settings
+        let requestedDocumentIDs = documentIDs
+        let submissionDocumentIDs = Set(submissionDocuments.map(\.id))
+        isPrinting = true
+        bannerMessage = nil
+        Task { [weak self] in
+            guard let self else { return }
+            guard let validatedDocuments = await self.validatedDocumentsForPrinting(submissionDocuments) else {
+                self.isPrinting = false
+                return
+            }
+            let currentDocumentIDs = Set(self.documents.map(\.id))
+            let includedDocuments = validatedDocuments.filter { currentDocumentIDs.contains($0.id) }
+            let includedDocumentIDs = Set(includedDocuments.map(\.id))
+            let submissionIDs = (requestedDocumentIDs ?? includedDocuments.filter {
+                if case .waiting = $0.status { return true }
+                return false
+            }.map(\.id)).filter { includedDocumentIDs.contains($0) }
+            guard !includedDocuments.isEmpty, !submissionIDs.isEmpty else {
+                self.isPrinting = false
+                self.bannerMessage = "没有可提交的文件，请重新添加。"
+                return
+            }
 
-        let ids = documentIDs ?? documents.filter {
-            if case .waiting = $0.status { return true }
-            return false
-        }.map(\.id)
-        guard !ids.isEmpty else { return }
-
-        let batch = PrintBatch(
-            printerName: selectedPrinter.name,
-            settings: settings,
-            documents: documents
-        )
-        batches.insert(batch, at: 0)
-        documents.removeAll()
-        beginSubmission(batchID: batch.id, documentIDs: ids)
+            let batch = PrintBatch(
+                printerName: selectedPrinter.name,
+                settings: submissionSettings,
+                documents: includedDocuments
+            )
+            self.batches.insert(batch, at: 0)
+            self.documents.removeAll { submissionDocumentIDs.contains($0.id) }
+            self.beginSubmission(batchID: batch.id, documentIDs: submissionIDs)
+        }
     }
 
     func cancelRemaining() {
@@ -650,6 +789,15 @@ final class BatchPrintViewModel: ObservableObject {
             return nil
         }
         guard !failedIDs.isEmpty else { return }
+        let legacyPDFs = batch.documents.filter {
+            failedIDs.contains($0.id)
+                && SupportedDocumentTypes.kind(for: $0.url) == .pdf
+                && $0.convertedPDFURL == nil
+        }
+        guard legacyPDFs.isEmpty else {
+            bannerMessage = "旧版 PDF 记录没有批次快照，无法安全重试，请重新添加文件。"
+            return
+        }
         guard let batchIndex = batches.firstIndex(where: { $0.id == targetID }) else { return }
         do {
             let options = try printSystem.advancedOptions(for: batch.settings.printerID)
@@ -689,6 +837,13 @@ final class BatchPrintViewModel: ObservableObject {
             bannerMessage = "无法重新打印，以下文件不存在或已移动：\(names)。请重新添加文件。"
             return
         }
+        let legacyPDFs = batch.documents.filter {
+            SupportedDocumentTypes.kind(for: $0.url) == .pdf && $0.convertedPDFURL == nil
+        }
+        guard legacyPDFs.isEmpty else {
+            bannerMessage = "旧版 PDF 记录没有批次快照，无法安全重新打印，请重新添加文件。"
+            return
+        }
 
         var reprintSettings = batch.settings
         do {
@@ -718,6 +873,7 @@ final class BatchPrintViewModel: ObservableObject {
                 let copyURL = sourceURL.deletingLastPathComponent()
                     .appendingPathComponent("\(UUID().uuidString)-\(sourceURL.lastPathComponent)")
                 try fileManager.copyItem(at: sourceURL, to: copyURL)
+                try fileManager.setAttributes([.modificationDate: Date()], ofItemAtPath: copyURL.path)
                 convertedCopies.append(copyURL)
                 documents[index].convertedPDFURL = copyURL
             }

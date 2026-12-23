@@ -3,6 +3,7 @@ import Foundation
 nonisolated enum WordConversionError: Error, LocalizedError, Equatable {
     case converterUnavailable
     case conversionFailed(String)
+    case originalEditorFailed(editor: String, reason: String)
     case timedOut
     case outputMissing
     case invalidInput(String)
@@ -10,9 +11,11 @@ nonisolated enum WordConversionError: Error, LocalizedError, Equatable {
     var errorDescription: String? {
         switch self {
         case .converterUnavailable:
-            return "未找到 LibreOffice。请安装 LibreOffice，或将 Word 文档另存为 PDF 后拖入。"
+            return "未找到 LibreOffice，无法转换该 Word 文档。请先在应用中安装。"
         case .conversionFailed(let detail):
             return "Word 转换为 PDF 失败。\(detail)"
+        case .originalEditorFailed(let editor, let reason):
+            return "\(editor) 转换失败：\(reason)。该文件尚未生成可打印 PDF；可改用 LibreOffice 重试，排版可能不同。"
         case .timedOut:
             return "Word 转换为 PDF 超时。"
         case .outputMissing:
@@ -21,18 +24,28 @@ nonisolated enum WordConversionError: Error, LocalizedError, Equatable {
             return "Word 文件无效：\(reason)。"
         }
     }
+
+    var canRetryWithLibreOffice: Bool {
+        if case .originalEditorFailed = self { return true }
+        return false
+    }
+}
+
+nonisolated struct WordConversionResult: Equatable, Sendable {
+    let converterName: String
+    let warning: String?
 }
 
 nonisolated struct WordDocumentConverter: Sendable {
     static var isAvailable: Bool {
-        executableURL != nil
+        defaultLibreOfficeExecutableURL != nil
     }
 
     static var detectedPath: String? {
-        executableURL?.path
+        defaultLibreOfficeExecutableURL?.path
     }
 
-    private static var executableURL: URL? {
+    private static var defaultLibreOfficeExecutableURL: URL? {
         let candidates = [
             "/Applications/LibreOffice.app/Contents/MacOS/soffice",
             "/opt/homebrew/bin/soffice",
@@ -41,6 +54,20 @@ nonisolated struct WordDocumentConverter: Sendable {
         return candidates
             .map { URL(fileURLWithPath: $0) }
             .first { FileManager.default.isExecutableFile(atPath: $0.path) }
+    }
+
+    private let libreOfficeExecutableURL: URL?
+    private let wordCraftExecutableURL: URL?
+
+    init(
+        libreOfficeExecutableURL: URL? = nil,
+        wordCraftExecutableURL: URL? = nil
+    ) {
+        self.libreOfficeExecutableURL = libreOfficeExecutableURL ?? Self.defaultLibreOfficeExecutableURL
+        let defaultWordCraftURL = URL(
+            fileURLWithPath: "/Applications/WordCraft.app/Contents/MacOS/wordcraft-cli"
+        )
+        self.wordCraftExecutableURL = wordCraftExecutableURL ?? defaultWordCraftURL
     }
 
     static func validate(sourceURL: URL) throws {
@@ -78,56 +105,139 @@ nonisolated struct WordDocumentConverter: Sendable {
         }
     }
 
-    func convert(sourceURL: URL, outputURL: URL) throws {
+    func convert(
+        sourceURL: URL,
+        outputURL: URL,
+        useOriginalEditor: Bool = true
+    ) throws -> WordConversionResult {
         try Self.validate(sourceURL: sourceURL)
-
-        guard let executableURL = Self.executableURL else {
-            throw WordConversionError.converterUnavailable
-        }
 
         let fileManager = FileManager.default
         let workingDirectory = fileManager.temporaryDirectory
             .appendingPathComponent("EasyPrinterWord-\(UUID().uuidString)", isDirectory: true)
         try fileManager.createDirectory(at: workingDirectory, withIntermediateDirectories: true)
         defer { try? fileManager.removeItem(at: workingDirectory) }
+        let safeSourceURL = workingDirectory.appendingPathComponent(sourceURL.lastPathComponent)
+        try fileManager.copyItem(at: sourceURL, to: safeSourceURL)
 
+        let originalEditor = useOriginalEditor ? Self.detectOriginalEditor(at: safeSourceURL) : nil
+        if originalEditor == .wordCraft {
+            guard let wordCraftExecutableURL,
+                  fileManager.isExecutableFile(atPath: wordCraftExecutableURL.path) else {
+                throw WordConversionError.originalEditorFailed(
+                    editor: "WordCraft",
+                    reason: "未找到 WordCraft CLI"
+                )
+            }
+            do {
+                try Self.convertWithWordCraft(
+                    executableURL: wordCraftExecutableURL,
+                    sourceURL: safeSourceURL,
+                    outputURL: outputURL
+                )
+                return WordConversionResult(converterName: "WordCraft", warning: nil)
+            } catch {
+                throw WordConversionError.originalEditorFailed(
+                    editor: "WordCraft",
+                    reason: error.localizedDescription
+                )
+            }
+        }
+
+        guard let executableURL = libreOfficeExecutableURL,
+              fileManager.isExecutableFile(atPath: executableURL.path) else {
+            throw WordConversionError.converterUnavailable
+        }
+        let conversionSourceURL = try DOCXStyleRepairer().repair(
+            sourceURL: safeSourceURL,
+            workingDirectory: workingDirectory
+        )
+
+        try Self.convertWithLibreOffice(
+            executableURL: executableURL,
+            sourceURL: conversionSourceURL,
+            outputURL: outputURL,
+            workingDirectory: workingDirectory
+        )
+        return WordConversionResult(
+            converterName: "LibreOffice",
+            warning: "当前使用 LibreOffice 转换，字体和分页可能与原编辑器不同，请核对页数。"
+        )
+    }
+
+    private enum OriginalEditor {
+        case wordCraft
+    }
+
+    private static func detectOriginalEditor(at sourceURL: URL) -> OriginalEditor? {
+        guard sourceURL.pathExtension.lowercased() == "docx" else { return nil }
+        guard let result = try? runProcess(
+            executableURL: URL(fileURLWithPath: "/usr/bin/unzip"),
+            arguments: ["-p", sourceURL.path, "docProps/app.xml", "docProps/core.xml"],
+            currentDirectoryURL: nil
+        ) else { return nil }
+        let hasApplication = result.output.contains("<Application>WordCraft</Application>")
+        let hasLastEditor = result.output.contains(">WordCraft User<")
+        return hasApplication || hasLastEditor ? .wordCraft : nil
+    }
+
+    private static func convertWithWordCraft(
+        executableURL: URL,
+        sourceURL: URL,
+        outputURL: URL
+    ) throws {
+        let fileManager = FileManager.default
+        try? fileManager.removeItem(at: outputURL)
+        try fileManager.createDirectory(
+            at: outputURL.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        let result = try runProcess(
+            executableURL: executableURL,
+            arguments: ["convert", sourceURL.path, outputURL.path, "--strict"],
+            currentDirectoryURL: nil
+        )
+        guard result.status == 0 else {
+            let detail = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
+            throw WordConversionError.conversionFailed(
+                detail.isEmpty ? "WordCraft 退出码 \(result.status)" : detail
+            )
+        }
+        guard fileManager.fileExists(atPath: outputURL.path) else {
+            throw WordConversionError.outputMissing
+        }
+    }
+
+    private static func convertWithLibreOffice(
+        executableURL: URL,
+        sourceURL: URL,
+        outputURL: URL,
+        workingDirectory: URL
+    ) throws {
         let profileURL = workingDirectory.appendingPathComponent("profile", isDirectory: true)
-        let process = Process()
-        process.executableURL = executableURL
-        process.arguments = [
-            "--headless",
-            "--norestore",
-            "--invisible",
-            "-env:UserInstallation=\(profileURL.absoluteString)",
-            "--convert-to", "pdf",
-            "--outdir", workingDirectory.path,
-            sourceURL.path
-        ]
-        process.standardOutput = FileHandle.nullDevice
-        process.standardError = FileHandle.nullDevice
-
-        let completion = DispatchSemaphore(value: 0)
-        process.terminationHandler = { _ in
-            completion.signal()
-        }
-
-        try process.run()
-        if completion.wait(timeout: .now() + 90) == .timedOut {
-            process.terminate()
-            _ = completion.wait(timeout: .now() + 5)
-            throw WordConversionError.timedOut
-        }
-        guard process.terminationStatus == 0 else {
-            throw WordConversionError.conversionFailed("退出码 \(process.terminationStatus)")
+        let result = try runProcess(
+            executableURL: executableURL,
+            arguments: [
+                "--norestore",
+                "--invisible",
+                "-env:UserInstallation=\(profileURL.absoluteString)",
+                "--convert-to", "pdf",
+                "--outdir", workingDirectory.path,
+                sourceURL.path
+            ],
+            currentDirectoryURL: nil
+        )
+        guard result.status == 0 else {
+            throw WordConversionError.conversionFailed("LibreOffice 退出码 \(result.status)")
         }
 
         let expectedOutput = workingDirectory
             .appendingPathComponent(sourceURL.deletingPathExtension().lastPathComponent)
             .appendingPathExtension("pdf")
         let generatedOutput: URL
-        if fileManager.fileExists(atPath: expectedOutput.path) {
+        if FileManager.default.fileExists(atPath: expectedOutput.path) {
             generatedOutput = expectedOutput
-        } else if let fallback = (try? fileManager.contentsOfDirectory(
+        } else if let fallback = (try? FileManager.default.contentsOfDirectory(
             at: workingDirectory,
             includingPropertiesForKeys: nil
         ))?.first(where: { $0.pathExtension.lowercased() == "pdf" }) {
@@ -136,11 +246,43 @@ nonisolated struct WordDocumentConverter: Sendable {
             throw WordConversionError.outputMissing
         }
 
-        try? fileManager.removeItem(at: outputURL)
-        try fileManager.createDirectory(
+        try? FileManager.default.removeItem(at: outputURL)
+        try FileManager.default.createDirectory(
             at: outputURL.deletingLastPathComponent(),
             withIntermediateDirectories: true
         )
-        try fileManager.moveItem(at: generatedOutput, to: outputURL)
+        try FileManager.default.moveItem(at: generatedOutput, to: outputURL)
+    }
+
+    private static func runProcess(
+        executableURL: URL,
+        arguments: [String],
+        currentDirectoryURL: URL?
+    ) throws -> (status: Int32, output: String) {
+        let process = Process()
+        let output = Pipe()
+        process.executableURL = executableURL
+        process.arguments = arguments
+        process.currentDirectoryURL = currentDirectoryURL
+        process.standardOutput = output
+        process.standardError = output
+
+        let completion = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in completion.signal() }
+        try process.run()
+
+        let outputCompletion = DispatchSemaphore(value: 0)
+        var data = Data()
+        DispatchQueue.global().async {
+            data = output.fileHandleForReading.readDataToEndOfFile()
+            outputCompletion.signal()
+        }
+        if completion.wait(timeout: .now() + 90) == .timedOut {
+            process.terminate()
+            _ = completion.wait(timeout: .now() + 5)
+            throw WordConversionError.timedOut
+        }
+        _ = outputCompletion.wait(timeout: .now() + 5)
+        return (process.terminationStatus, String(decoding: data, as: UTF8.self))
     }
 }

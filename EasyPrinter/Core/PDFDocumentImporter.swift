@@ -15,6 +15,7 @@ enum PDFImportError: Error, LocalizedError, Equatable {
     case encrypted
     case noPages
     case printingNotAllowed
+    case dynamicXFAUnsupported
 
     var errorDescription: String? {
         switch self {
@@ -23,7 +24,23 @@ enum PDFImportError: Error, LocalizedError, Equatable {
         case .encrypted: return "该 PDF 被密码锁定，请先解除密码保护。"
         case .noPages: return "该 PDF 没有页面。"
         case .printingNotAllowed: return "该 PDF 的权限设置不允许打印。"
+        case .dynamicXFAUnsupported: return "该 PDF 包含动态 XFA 表单，当前无法准确打印，请先导出为普通 PDF。"
         }
+    }
+}
+
+nonisolated enum PDFContentValidator {
+    static func validate(_ document: CGPDFDocument) throws {
+        guard let catalog = document.catalog else { return }
+        var acroForm: CGPDFDictionaryRef?
+        var xfa: CGPDFObjectRef?
+        var needsRendering: CGPDFBoolean = 0
+        guard CGPDFDictionaryGetDictionary(catalog, "AcroForm", &acroForm),
+              let acroForm,
+              CGPDFDictionaryGetObject(acroForm, "XFA", &xfa),
+              CGPDFDictionaryGetBoolean(catalog, "NeedsRendering", &needsRendering),
+              needsRendering != 0 else { return }
+        throw PDFImportError.dynamicXFAUnsupported
     }
 }
 
@@ -44,6 +61,10 @@ nonisolated struct PDFDocumentImporter: Sendable {
         guard document.allowsPrinting else {
             throw PDFImportError.printingNotAllowed
         }
+        guard let coreDocument = CGPDFDocument(url as CFURL) else {
+            throw PDFImportError.unreadable
+        }
+        try PDFContentValidator.validate(coreDocument)
 
         return ImportedPDF(
             url: url,

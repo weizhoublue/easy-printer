@@ -261,6 +261,11 @@ nonisolated enum PrintableDocumentStatus: Equatable, Sendable, Codable {
     case cancelled
     case invalid(String)
 
+    var isInvalid: Bool {
+        if case .invalid = self { return true }
+        return false
+    }
+
     var displayName: String {
         switch self {
         case .waiting: return "等待"
@@ -325,6 +330,10 @@ nonisolated struct PrintableDocument: Identifiable, Equatable, Sendable, Codable
     var trackingStartedAt: Date?
     var convertedPDFURL: URL?
     var sourceModifiedAt: Date?
+    var sourceContentHash: String?
+    var converterName: String?
+    var conversionWarning: String?
+    var canRetryWithLibreOffice: Bool?
     var outputOverrides: DocumentOutputOverrides?
 
     init(
@@ -340,6 +349,10 @@ nonisolated struct PrintableDocument: Identifiable, Equatable, Sendable, Codable
         trackingStartedAt: Date? = nil,
         convertedPDFURL: URL? = nil,
         sourceModifiedAt: Date? = nil,
+        sourceContentHash: String? = nil,
+        converterName: String? = nil,
+        conversionWarning: String? = nil,
+        canRetryWithLibreOffice: Bool? = nil,
         outputOverrides: DocumentOutputOverrides? = nil
     ) {
         self.id = id
@@ -354,6 +367,10 @@ nonisolated struct PrintableDocument: Identifiable, Equatable, Sendable, Codable
         self.trackingStartedAt = trackingStartedAt
         self.convertedPDFURL = convertedPDFURL
         self.sourceModifiedAt = sourceModifiedAt
+        self.sourceContentHash = sourceContentHash
+        self.converterName = converterName
+        self.conversionWarning = conversionWarning
+        self.canRetryWithLibreOffice = canRetryWithLibreOffice
         self.outputOverrides = outputOverrides
     }
 

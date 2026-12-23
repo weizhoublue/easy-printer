@@ -18,10 +18,15 @@ nonisolated enum ImageConversionError: Error, LocalizedError {
     }
 }
 
+nonisolated struct ImageConversionResult: Equatable, Sendable {
+    let pageCount: Int
+    let warning: String?
+}
+
 nonisolated struct ImageDocumentConverter: Sendable {
     private static let maxImagePixelSize = 2400
 
-    func convert(sourceURL: URL, outputURL: URL) throws -> Int {
+    func convert(sourceURL: URL, outputURL: URL) throws -> ImageConversionResult {
         guard let source = CGImageSourceCreateWithURL(sourceURL as CFURL, nil) else {
             throw ImageConversionError.unreadableImage
         }
@@ -53,10 +58,13 @@ nonisolated struct ImageDocumentConverter: Sendable {
             }
         }
 
+        var didDownsample = false
         for index in 0..<pageCount {
-            guard let pageImage = orientedImage(from: source, at: index) else {
+            guard let convertedPage = orientedImage(from: source, at: index) else {
                 throw ImageConversionError.cannotRenderPage(index + 1)
             }
+            let pageImage = convertedPage.image
+            didDownsample = didDownsample || convertedPage.wasDownsampled
 
             let width = CGFloat(max(1, pageImage.width))
             let height = CGFloat(max(1, pageImage.height))
@@ -71,10 +79,18 @@ nonisolated struct ImageDocumentConverter: Sendable {
         context.closePDF()
         closed = true
         succeeded = true
-        return pageCount
+        return ImageConversionResult(
+            pageCount: pageCount,
+            warning: didDownsample
+                ? "图片原始尺寸超过 \(Self.maxImagePixelSize) 像素，已降采样，细小文字或线条可能不够清晰。"
+                : nil
+        )
     }
 
-    private func orientedImage(from source: CGImageSource, at index: Int) -> CGImage? {
+    private func orientedImage(
+        from source: CGImageSource,
+        at index: Int
+    ) -> (image: CGImage, wasDownsampled: Bool)? {
         let properties = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any]
         let width = (properties?[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue ?? 0
         let height = (properties?[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue ?? 0
@@ -86,6 +102,9 @@ nonisolated struct ImageDocumentConverter: Sendable {
             kCGImageSourceCreateThumbnailWithTransform: true,
             kCGImageSourceThumbnailMaxPixelSize: maxPixelSize
         ]
-        return CGImageSourceCreateThumbnailAtIndex(source, index, options as CFDictionary)
+        guard let image = CGImageSourceCreateThumbnailAtIndex(source, index, options as CFDictionary) else {
+            return nil
+        }
+        return (image, max(width, height) > Self.maxImagePixelSize)
     }
 }
